@@ -57,20 +57,35 @@ def _prev(c):
 
 
 def corner_table(tris):
-    """(角 → 頂点, 角 → 向かいの角 or -1)。三角形 (a, b, x) の角 0, 1, 2 は x, a, b。"""
-    vert = [0] * (3 * len(tris))
-    for w, (a, b, x) in enumerate(tris):
-        vert[3 * w:3 * w + 3] = x, a, b
-    edge = {(vert[_next(c)], vert[_prev(c)]): c for c in range(len(vert))}
-    opp = [edge.get((vert[_prev(c)], vert[_next(c)]), -1) for c in range(len(vert))]
-    return vert, opp
+    """(角 → 頂点, 角 → 向かいの角 or -1)。三角形 (a, b, x) の角 0, 1, 2 は x, a, b。
+
+    numpy で組む（辺 (次の角の頂点, 前の角の頂点) を整数の鍵にし、並べて逆向きの辺を探す）。
+    同じ鍵が複数あれば、辞書で組んでいた頃と同じく番号の大きい角を採る。返すのは Python のリスト
+    （走査で 1 つずつ引くので、numpy の配列より速い）。
+    """
+    t = np.asarray(tris, np.int64).reshape(-1, 3)
+    if not len(t):
+        return [], []
+    vert = t[:, [2, 0, 1]].ravel()
+    c = np.arange(len(vert))
+    nxt = 3 * (c // 3) + (c + 1) % 3
+    prv = 3 * (c // 3) + (c + 2) % 3
+    n = int(vert.max()) + 1
+    key = vert[nxt] * n + vert[prv]
+    want = vert[prv] * n + vert[nxt]
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    i = np.searchsorted(ks, want, side="right") - 1      # 同じ鍵の最後 = 番号の大きい角
+    ok = (i >= 0) & (ks[np.maximum(i, 0)] == want)
+    opp = np.where(ok, order[np.maximum(i, 0)], -1)
+    return vert.tolist(), opp.tolist()
 
 
-def apple_ids(tris, b):
+def apple_ids(tris, b, ct=None):
     """{edgebreaker.decode の頂点番号: 値の列での番号}。内側はそのまま。境界は、
     最初の三角形の角 1 の頂点の扇を回って境界の辺に出てから、境界を歩いて
     b-1, b-2, … と振る。"""
-    vert, opp = corner_table(tris)
+    vert, opp = ct if ct is not None else corner_table(tris)
     vt = [v if v >= b else -1 for v in vert]
     c = _next(1)
     while True:
@@ -100,8 +115,9 @@ def decode_vertices(m, tris, b):
     """(V, 3) の整数座標 (u, v, w)。行は edgebreaker.decode の頂点番号の順。"""
     _, nv, _ = header(m)
     val = vertex_values(m).reshape(3, nv).T
-    ids = apple_ids(tris, b)
-    vert, opp = corner_table(tris)
+    ct = corner_table(tris)                 # apple_ids と走査で同じ表を使う（組むのは 1 回）
+    ids = apple_ids(tris, b, ct)
+    vert, opp = ct
     P = np.zeros((nv, 3), np.int64)
     done = np.zeros(nv, bool)
     for c in (0, 1, 2):
