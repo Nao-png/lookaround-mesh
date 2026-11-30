@@ -2,6 +2,15 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "lookaround-viewer",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "web/server.py"
+      ],
+      "autoPort": true,
+      "port": 8780
+    },
+    {
       "name": "point-cloud-viewer",
       "runtimeExecutable": "python",
       "runtimeArgs": [

@@ -1,0 +1,90 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #e6eaee;
+             font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+#pano { position: fixed; inset: 0; cursor: grab; touch-action: none; }
+#pano.dragging { cursor: grabbing; }
+#pano canvas { display: block; }
+
+.panel { background: rgba(18, 22, 27, .82); backdrop-filter: blur(6px); border-radius: 10px;
+         box-shadow: 0 2px 12px rgba(0,0,0,.35); }
+
+#hud { position: fixed; left: 12px; top: 12px; padding: 10px 12px; max-width: 380px; z-index: 10;
+       background: rgba(18, 22, 27, .76); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+       border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px;
+       box-shadow: 0 4px 20px rgba(0, 0, 0, .35); transition: opacity .2s, transform .2s; }
+#hud.hidden { opacity: 0; pointer-events: none; transform: translateY(-6px); }
+#title { font-size: 15px; font-weight: 600; color: #fff; }
+#sub { opacity: .75; font-variant-numeric: tabular-nums; }
+#controls { display: flex; gap: 12px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+#controls label.toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+#controls select { background: rgba(34, 40, 48, .85); color: #e6eaee; border: 1px solid rgba(255, 255, 255, .14); border-radius: 6px;
+                   padding: 2px 4px; font: inherit; margin-left: 4px; }
+#status { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: 12;
+          padding: 6px 14px; border-radius: 999px; font-size: 12px; color: #d8ecff;
+          background: rgba(24, 28, 34, .8); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+          border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
+          pointer-events: none; white-space: nowrap; }
+#status:empty { display: none; }
+#status.error { color: #ff9f9f; }
+
+#top-actions { position: fixed; right: 16px; top: 16px; z-index: 10; display: flex; gap: 8px; }
+body.no-pano #top-actions, body.no-pano #compass { display: none; }
+#top-actions button { width: 38px; height: 38px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .12);
+                      background: rgba(24, 28, 34, .76); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+                      color: #fff; font-size: 17px; line-height: 1; cursor: pointer;
+                      box-shadow: 0 4px 16px rgba(0, 0, 0, .3); transition: background .15s; }
+#top-actions button:hover { background: rgba(42, 48, 58, .88); }
+
+#compass { position: fixed; right: 16px; top: 64px; width: 44px; height: 44px; border-radius: 50%;
+           background: rgba(24, 28, 34, .76); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+           border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
+           z-index: 10; cursor: pointer; transition: opacity .25s; display: flex; align-items: center; justify-content: center; }
+#compass:hover { background: rgba(42, 48, 58, .88); }
+#compass.north { opacity: 0; pointer-events: none; }
+#compass.north:hover { opacity: 0; }
+#compass-ring { position: absolute; inset: 0; pointer-events: none; }
+#compass-label { position: relative; font-size: 12px; font-weight: 700; color: #fff; pointer-events: none; letter-spacing: -0.04em; }
+
+#map-wrap { position: fixed; left: 14px; bottom: 16px; width: 220px; height: 146px; z-index: 10;
+            border-radius: 14px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14);
+            box-shadow: 0 4px 20px rgba(0,0,0,.45); transition: width .25s, height .25s; }
+body.no-pano #map-wrap, #map-wrap.big { width: calc(100vw - 24px); height: calc(100vh - 140px); bottom: 34px; }
+#map { width: 100%; height: 100%; background: #1a1f24; }
+#map-toggle { position: absolute; right: 8px; top: 8px; z-index: 1000; width: 30px; height: 30px;
+              border: 0; border-radius: 6px; background: #fff; color: #222; font-size: 16px; cursor: pointer; }
+body.no-pano #map-toggle { display: none; }
+
+#help { position: fixed; right: 12px; bottom: 30px; padding: 6px 10px; border-radius: 8px; z-index: 10;
+        background: rgba(18, 22, 27, .7); opacity: .8; font-size: 12px; }
+body.no-pano #help, #hud.hidden ~ #help { display: none; }
+#credit { position: fixed; right: 12px; bottom: 8px; font-size: 11px; opacity: .55; z-index: 10;
+          text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+
+.click-reticle { position: fixed; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+                 border: 2.5px solid rgba(255,255,255,.92); box-shadow: 0 0 8px rgba(0,0,0,.35);
+                 pointer-events: none; z-index: 9; animation: click-reticle .55s ease-out forwards; }
+.click-reticle::after { content: ""; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px;
+                        margin: -11px 0 0 -11px; border-radius: 50%;
+                        border: 2px solid rgba(255,255,255,.95); background: rgba(255,255,255,.35); }
+@keyframes click-reticle {
+  0% { opacity: 0; transform: scale(.75); }
+  20% { opacity: 1; transform: scale(.96); }
+  100% { opacity: 0; transform: scale(1.25); }
+}
+
+.bump-flash { position: fixed; inset: 0; pointer-events: none; z-index: 9;
+              background: radial-gradient(circle, rgba(255,255,255,0) 40%, rgba(255,255,255,.35) 100%);
+              animation: bump-flash .6s ease-out forwards; }
+@keyframes bump-flash {
+  0% { opacity: 0; transform: scale(1); }
+  25% { opacity: 1; transform: scale(1.04); }
+  100% { opacity: 0; transform: scale(1.12); }
+}
+
+.cov-hint { background: rgba(255,255,255,.9); color: #223; padding: 3px 8px; border-radius: 6px;
+            font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.pano-marker { width: 64px; height: 64px; pointer-events: none; }
+.fov-wrap { position: relative; width: 64px; height: 64px; transform-origin: 32px 32px; }
+.fov-cone { position: absolute; inset: 0; display: block; }
+.fov-dot { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px;
+           border-radius: 50%; background: #2f8cff; border: 2px solid #fff;
+           box-shadow: 0 1px 4px rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }

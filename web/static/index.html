@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Look Around ビューア</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="no-pano">
+<div id="pano"></div>
+
+<div id="hud">
+  <div id="info">
+    <b id="title">地図をクリックして場所を選ぶ</b>
+    <div id="sub"></div>
+  </div>
+  <div id="controls">
+    <label>画質
+      <select id="quality">
+        <option value="4">低</option>
+        <option value="2" selected>標準</option>
+        <option value="1">高</option>
+        <option value="0">最高</option>
+      </select>
+    </label>
+    <label id="dates-wrap" hidden>撮影日
+      <select id="dates"></select>
+    </label>
+    <label class="toggle"><input type="checkbox" id="show-markers"> 隣の印</label>
+  </div>
+</div>
+<div id="status"></div>
+
+<div id="top-actions">
+  <button id="btn-map-toggle" title="地図を大きく / 小さく">⤢</button>
+  <button id="btn-more" title="情報・設定の表示切替">…</button>
+</div>
+<div id="compass" title="北を向く">
+  <svg id="compass-ring" viewBox="0 0 44 44" width="44" height="44" aria-hidden="true">
+    <circle cx="22" cy="22" r="19" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.2" stroke-dasharray="1.5 3.47"/>
+    <polygon points="22,2 19,7.5 25,7.5" fill="#ff453a"/>
+  </svg>
+  <span id="compass-label">北</span>
+</div>
+
+<div id="map-wrap">
+  <div id="map"></div>
+  <button id="map-toggle" title="地図を大きく / 小さく">⤢</button>
+</div>
+
+<div id="help">クリック: 移動 ・ ドラッグ/スクロール: 見回す ・ ピンチ/Ctrl+ホイール: ズーム ・ ↑↓/WS: 前後 ・ ←→/AD: 回転</div>
+<div id="credit">画像 © Apple ・ 地図 © OpenStreetMap contributors</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
