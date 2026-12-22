@@ -22,8 +22,9 @@ const Z_PREFETCH = 7, Z_TRAVEL = 3;
 const PATH_WAIT = 400;          // 途中のパノラマの位置を聞くのを待つ長さ [ms]
 const PATH_MIN_DIST = 5;        // これ未満の移動は A→B で直接補間
 const INERTIA_TAU = 240;        // ドラッグ後の慣性の減衰時定数 [ms]
-const FOV_DEFAULT = 65, FOV_MIN = 20, FOV_MAX = 85;
-const PITCH_MIN = -89, PITCH_MAX = 89;
+// 画角は水平で持つ（Apple のマップは窓の形によらず水平 75°。全画面 1536×730 と小窓 453×302 で同じだった）
+const FOV_DEFAULT = 75, FOV_MIN = 25, FOV_MAX = 90, VFOV_MAX = 90;   // VFOV_MAX: 縦長の窓で縦に広がりすぎない上限
+const PITCH_MIN = -45, PITCH_MAX = 90;      // Apple のマップと同じ（下は 45°、上は真上まで）
 const $ = id => document.getElementById(id);
 
 // ---- 描画の土台 --------------------------------------------------------------
@@ -31,15 +32,22 @@ const $ = id => document.getElementById(id);
 const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
 renderer.autoClear = false;
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setSize(innerWidth, innerHeight);
+renderer.setSize($('pano').clientWidth, $('pano').clientHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 $('pano').appendChild(renderer.domElement);
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
-const camera = new THREE.PerspectiveCamera(FOV_DEFAULT, innerWidth / innerHeight, 0.05, 2000);
+const camera = new THREE.PerspectiveCamera(50, $('pano').clientWidth / Math.max(1, $('pano').clientHeight), 0.05, 2000);
 const blank = new THREE.DataTexture(new Uint8Array([16, 18, 20, 255]), 1, 1);
 blank.needsUpdate = true;
 const sphereGeo = new THREE.SphereGeometry(1000, 96, 48);
+
+// Apple の画像は Display P3。そのまま sRGB として出すと色が薄くなるので、線形の値で sRGB に直す
+// （実物の画面と同じ場面を比べて逆算した行列も、この変換と一致した）
+const P3_TO_SRGB = `
+      vec3 p3ToSrgb(vec3 c) {
+        return max(vec3(0.0), mat3(1.2249, -0.0420, -0.0196, -0.2247, 1.0419, -0.0786, 0.0, 0.0, 1.0979) * c);
+      }`;
 
 function sphereMaterial(uniforms) {
   return new THREE.ShaderMaterial({
@@ -62,6 +70,7 @@ function sphereMaterial(uniforms) {
       uniform float ready[6];
       uniform float alpha;
       varying vec3 vDir;
+      ${P3_TO_SRGB}
 
       // 面 i の画像の位置 st（左上原点）と重み。範囲外は重み 0。
       float faceUV(int i, vec3 enu, out vec2 st) {
@@ -86,7 +95,7 @@ function sphereMaterial(uniforms) {
         w = faceUV(${i}, enu, st);
         sum += w * mix(texture2D(prevTex[${i}], vec2(st.x, 1.0 - st.y)).rgb, texture2D(tex[${i}], vec2(st.x, 1.0 - st.y)).rgb, fadeK[${i}]);
         wsum += w;`).join('')}
-        vec3 col = wsum > 0.0 ? sum / wsum : vec3(0.06, 0.07, 0.08);
+        vec3 col = wsum > 0.0 ? p3ToSrgb(sum / wsum) : vec3(0.06, 0.07, 0.08);
         gl_FragColor = vec4(col, alpha);
         #include <colorspace_fragment>
       }`,
@@ -118,11 +127,12 @@ const STRETCH_COS = [0.08, 0.16], STRETCH_LOD = 5.5;
 // 面の画像の細かさの重み: 同じくらいの条件なら細かい画像の面が勝つ（粗いズーム 7 と 50:50 で混ざって眠くならない）
 const resWeight = z => z <= 3 ? 1.0 : (z === 4 ? 0.85 : 0.55);
 
-function meshMaterial(map, mu, z = 99) {
+function meshMaterial(map, mu, z = 99, faceM = null, proj = null) {
   const mat = new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide });
   mat.userData.uRes = { value: resWeight(z) };      // 面ごとに違うので、パノラマ共通の mu とは別に持つ
   mat.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, mu, { uRes: mat.userData.uRes });
+    Object.assign(shader.uniforms, mu, { uRes: mat.userData.uRes,
+      uFaceM: { value: faceM ?? new THREE.Matrix3() }, uProj: { value: proj ?? new THREE.Vector4() } });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 aNormal;\nvarying vec3 vWorldPos;\nvarying vec3 vWorldNormal;')
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -138,8 +148,11 @@ uniform float uMinCos;
 uniform float uScoreMode;
 uniform float uDistW;
 uniform float uRes;
+uniform mat3 uFaceM;
+uniform vec4 uProj;
 float gScore = 1.0;
 float gStretch = 0.0;      // 引き伸ばし域（0〜1）。画像を粗いミップマップで引いてぼかす
+${P3_TO_SRGB}
 float bayer2(vec2 a) {
   vec2 c = floor(mod(a, 2.0));
   return mod(c.x * 2.0 + c.y * 3.0, 4.0);
@@ -179,7 +192,7 @@ float bayer4(vec2 p) {
     if (!isFlat) gStretch = smoothstep(${STRETCH_COS[1].toFixed(2)}, ${STRETCH_COS[0].toFixed(2)}, abs(dot(fromOrigin, nf)))
       * (1.0 - smoothstep(0.995, 1.0, dotOC));
     gScore = max(uDistW * aniso * magW * view * nearCam * stretchPen * uRes, 1e-5);
-  } else if (nl > 1e-12) {
+  } else if (uScoreMode > -0.5 && nl > 1e-12) {      // -1: 何も除かない（全画面の入れ替え）
     vec3 n = nx / nl;
     if (abs(n.y) < ${FLAT_UP.toFixed(2)}) {
       float dotOC = dot(fromOrigin, fromCamera);
@@ -193,7 +206,13 @@ float bayer4(vec2 p) {
     }
   }`)
       .replace('#include <map_fragment>', `#ifdef USE_MAP
-  vec4 sampledDiffuseColor = texture2D(map, vMapUv, gStretch * ${STRETCH_LOD.toFixed(1)});   // 引き伸ばし域ほど粗いミップマップ
+  // 面の画像は角度（u = atan2, v = asin）で写っているので、画像の位置は三角形の中でまっすぐには変わらない。
+  // 頂点の uv を補間すると大きい三角形（路面など）で白線が波打つため、画素ごとに投影を計算する（球と同じ式）
+  vec3 pv = vWorldPos - uOrigin;
+  vec3 pl = normalize(uFaceM * vec3(pv.x, -pv.z, pv.y));
+  vec2 pst = vec2(atan(pl.y, pl.x) * uProj.x + uProj.z + 1.0, asin(clamp(pl.z, -1.0, 1.0)) * uProj.y + uProj.w + 1.0) * 0.5;
+  vec4 sampledDiffuseColor = texture2D(map, vec2(pst.x, 1.0 - pst.y), gStretch * ${STRETCH_LOD.toFixed(1)});   // 引き伸ばし域ほど粗いミップマップ
+  sampledDiffuseColor.rgb = p3ToSrgb(sampledDiffuseColor.rgb);
   diffuseColor *= sampledDiffuseColor;
 #endif`)
       .replace('#include <dithering_fragment>', `#include <dithering_fragment>
@@ -282,7 +301,7 @@ class Pano {
       const enu = new Float32Array(buf.slice(off, off + V * 12)); off += V * 12;
       const uv = new Float32Array(buf.slice(off, off + V * 8)); off += V * 8;
       const idx = new Uint32Array(buf.slice(off, off + F * 12)); off += F * 12;
-      const mat = meshMaterial(this.tex[f], this.mu, this.faceZ[f]);
+      const mat = meshMaterial(this.tex[f], this.mu, this.faceZ[f], this.uniforms.faceM.value[f], this.uniforms.proj.value[f]);
       this.meshMats[f] = mat;
       if (!F) continue;
       const pos = new Float32Array(V * 3);
@@ -336,17 +355,57 @@ class Pano {
 const cache = new Map();        // id → Promise<Pano>（面の画像は低解像度、メッシュ付き）
 const travelCache = new Map();  // id → Promise<Pano>（移動中の途中パノラマ専用、1 本まとめ）
 
+// 大きい JPEG を何枚も同時に展開すると、その間のコマが 40〜60 ms 遅れるので、1 枚ずつ順に展開する
+const DECODE_BIG = 150e3;            // これより大きいファイルは順番待ちに入れる [バイト]
+let decoding = Promise.resolve();
+function decodeBlob(blob) {
+  const run = () => createImageBitmap(blob, { imageOrientation: 'flipY' });
+  if (blob.size < DECODE_BIG) return run();
+  const p = decoding.then(run);
+  decoding = p.catch(() => {});
+  return p;
+}
 async function textureFromBlob(blob) {
-  const img = await createImageBitmap(blob, { imageOrientation: 'flipY' });
-  const t = new THREE.Texture(img);
+  const img = await decodeBlob(blob);
+  const big = img.width >= UPLOAD_MIN;
+  // 大きい画像は、中身のない入れ物だけ作り、uploadStep が帯に分けて送る
+  const t = big ? new THREE.FramebufferTexture(img.width, img.height) : new THREE.Texture(img);
   t.flipY = false;
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = maxAniso;
+  t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   t.needsUpdate = true;
-  t.addEventListener('dispose', () => img.close());
+  if (big) await new Promise(done => uploads.push({ t, img, done, y: 0 }));
+  else t.addEventListener('dispose', () => img.close());
   return t;
+}
+// 画像を GPU へ送る順番待ち。1 コマに UPLOAD_ROWS 行ずつ送る（1 枚まるごとだと 40〜70 ms、画面が止まる）
+const UPLOAD_MIN = 1000, UPLOAD_ROWS = 512;
+const uploads = [];
+function uploadStep() {
+  const u = uploads[0];
+  if (!u) return;
+  const gl = renderer.getContext(), { t, img } = u;
+  if (u.y === 0) renderer.initTexture(t);
+  renderer.state.bindTexture(gl.TEXTURE_2D, renderer.properties.get(t).__webglTexture);
+  if (u.y < img.height) {
+    const rows = Math.min(UPLOAD_ROWS, img.height - u.y);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, u.y);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, u.y, img.width, rows, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    u.y += rows;
+    return;
+  }
+  gl.generateMipmap(gl.TEXTURE_2D);
+  img.close();
+  uploads.shift();
+  u.done();
 }
 
 // signal で取り消せる（向かい直したとき、前の移動の読み込みがブラウザの同時接続を塞がないように）。
@@ -422,6 +481,7 @@ function loadPano(p, opts = {}) {
   const signal = opts.signal;
   const pr = (async () => {
     if (!opts.load) {
+      const t1 = p.date ? `&t1=${Date.parse(p.date) / 1000}` : '';
       const mq = meshQuery();
       // yaw を付けると、サーバーがその向きの面のズーム 3 を Apple へ先に頼んでおく（行き先用）
       const url = `/api/travel/${p.id}/${p.build_id}${mq}${mq ? '&' : '?'}full=1` + (opts.yaw != null ? `&yaw=${opts.yaw.toFixed(1)}` : '');
@@ -586,7 +646,8 @@ let token = 0;
 let moveCtl = null;     // 今の移動の読み込みの取り消し
 let qualCtl = null;     // 到着後の高解像度読み込みの取り消し
 const debug = { slow: 1, freeze: null, all: new URLSearchParams(location.search).has('all'),
-  score: !new URLSearchParams(location.search).has('legacy'),
+  score: new URLSearchParams(location.search).has('score'),
+  fade: !['legacy', 'score'].some(k => new URLSearchParams(location.search).has(k)),
   noSharpen: new URLSearchParams(location.search).has('nosharp'),
   // 引き伸ばし域: 既定はぼかして描く（?wt=1 のメッシュ）。?stretch=hide で従来どおりサーバーで除く
   stretchHide: new URLSearchParams(location.search).get('stretch') === 'hide' };   // 確認用: 途中と先読みの面をズーム 4 にしない   // score: 画素ごとの品質スコアで合成（?legacy で従来の重ね方）   // 確認用: 移動の速さの倍率、止める時点、引き伸ばしも含むメッシュ
@@ -644,9 +705,10 @@ async function go(p) {
     const [lat0, lon0] = offsetLatLon(origin, startPos);
     const [lat1, lon1] = [p.lat, p.lon];
     const t = origin.g.pano.date ? `&t=${Date.parse(origin.g.pano.date) / 1000}` : '';
-    const mq = meshQuery();
+    const t1 = p.date ? `&t1=${Date.parse(p.date) / 1000}` : '';
+      const mq = meshQuery();
     const extra = mq ? `&${mq.slice(1)}` : '';
-    pathPromise = getJSON(`/api/path?lat0=${lat0}&lon0=${lon0}&lat1=${lat1}&lon1=${lon1}&from=${origin.id}&to=${p.id}${t}${extra}&yaw=${view.yaw.toFixed(1)}`).catch(() => []);
+    pathPromise = getJSON(`/api/path?lat0=${lat0}&lon0=${lon0}&lat1=${lat1}&lon1=${lon1}&from=${origin.id}&to=${p.id}${t}${t1}${extra}&yaw=${view.yaw.toFixed(1)}`).catch(() => []);
   }
 
   // 行き先: /api/travel?...&full=1 の 1 リクエストで全 6 面 z=7 とメタ・メッシュを一括取得し、
@@ -691,9 +753,10 @@ async function go(p) {
       const [lat0, lon0] = offsetLatLon(origin, startPos);
       const [lat1, lon1] = (p.lat != null && p.lon != null) ? [p.lat, p.lon] : offsetLatLon(origin, est);
       const t = origin.g.pano.date ? `&t=${Date.parse(origin.g.pano.date) / 1000}` : '';
+      const t1 = p.date ? `&t1=${Date.parse(p.date) / 1000}` : '';
       const mq = meshQuery();
       const extra = mq ? `&${mq.slice(1)}` : '';
-      pathPromise = getJSON(`/api/path?lat0=${lat0}&lon0=${lon0}&lat1=${lat1}&lon1=${lon1}&from=${origin.id}&to=${p.id}${t}${extra}&yaw=${view.yaw.toFixed(1)}`).catch(() => []);
+      pathPromise = getJSON(`/api/path?lat0=${lat0}&lon0=${lon0}&lat1=${lat1}&lon1=${lon1}&from=${origin.id}&to=${p.id}${t}${t1}${extra}&yaw=${view.yaw.toFixed(1)}`).catch(() => []);
     }
     way = await Promise.race([
       pathPromise,
@@ -734,23 +797,29 @@ async function go(p) {
   const nodes = anim ? anim.nodes : new Map([[origin.id, origin]]);
   // 前の移動の go() を終わらせる（その go() は my !== token で抜ける）
   const prev = anim;
+  if (prev) rebaseSegment(prev, L); else seg = null;
   prev?.done();
   // 止まった状態からの発進は、最初の途中のパノラマ（なければ行き先）が届くまで最大 PRELOAD_WAIT 待つ。
   // 出発点の 1 枚だけで手前の歩道橋や木の下へ入ると、そのメッシュが大きく引き伸ばされる（先読み済みなら待たない）
   const holdCount = prev ? 0 : Math.min(1, mids.length);
   const holdForB = !prev && mids.length === 0;
+  // 向かい直したとき: 始めの傾き s0（= 今の速さ / 平均の速さ）は 2.5 まで（それより大きいと行き過ぎて戻る）。
+  // 今の速さが速いほど、2.5 に収まるように移動の長さを縮める
+  const dur = speed0 > 1e-4 ? Math.max(700, Math.min(moveDur(L), 2.5 * L / speed0)) : moveDur(L);
+  const s0 = Math.min(2.5, speed0 * dur / Math.max(1e-3, L));
   const finished = new Promise(resolve => {
     let once = false;
     const done = () => { if (!once) { once = true; resolve(); } };
     anim = {
       origin, curve, nodes, done, my, ways, len: L,
-      // 向かい直したとき（easeOutCubic は始めの速さが平均の 3 倍）は、今の速さから続くように長さを決める
-      dur: (prev && speed0 > 1e-4 ? Math.min(4200, Math.max(700, 3 * L / speed0)) : Math.min(4200, Math.max(700, 520 + L * 24))) * debug.slow,
+      dur: dur * debug.slow,
+      // 向かい直した直後に通る所（今の速さで 1.2 秒ぶん）は、前の経路のパノラマが残っているので待たない
+      free: speed0 * 1200,
       p: 0, v: 1, t0: performance.now(), last: performance.now(),
       holdCount, holdForB, started: !!prev,
       holdUntil: prev ? 0 : (performance.now() + PRELOAD_WAIT),
-      // 移動中に行き先を変えたときは、止まらずにそのまま向かう（加速なしで減速だけ）
-      ease: prev ? easeOutCubic : easeGlide,
+      // 移動中に行き先を変えたときは、今の速さからそのまま続ける（止まり直さない）
+      ease: t => easeMove(t, s0),
       B: null, bAt: 0, bPrefetched: false,
       // 向かい直したときは REDIRECT_BLEND ms の間、前の移動の続き（同じ速さで前の曲線を進む）を混ぜる。
       // 位置・速さ・向きが途切れず、曲がり始めも滑らか
@@ -804,8 +873,8 @@ async function go(p) {
       const pr = loadTravelPano(mids[k].q, signal).catch(() => null);
       const n = await Promise.race([pr, sleep(WAY_TIMEOUT).then(() => 'timeout')]);
       if (n === 'timeout') {
-        w.state = 'skip';
-        pr.then(late => { if (addNode(late)) sharpen(late, k); });
+        w.state = 'skip'; w.pending = true;            // 速さを落として待つのはやめるが、届けば使う
+        pr.then(late => { w.pending = false; if (addNode(late)) { w.state = 'ok'; sharpen(late, k); } });
       } else if (addNode(n)) { w.state = 'ok'; sharpen(n, k); } else w.state = 'skip';
     }
   };
@@ -817,11 +886,13 @@ async function go(p) {
   // Apple と同じく、最初の 2 枚と最後の 2 枚（ゆっくり動く所。じっくり見える）はズーム 3、中ほどはズーム 4
   const pump = () => {
     while (upBusy < MID_SHARPEN && upQ.length) {
-      const { n, z, ahead } = upQ.shift();
+      const { n, k, z, ahead } = upQ.shift();
       if (!anim || anim.my !== my || signal.aborted || n.disposed) continue;
       const tan = anim.curve.getTangentAt(Math.min(1, anim.ease(anim.p)));
       if (n.root.position.clone().sub(camera.position).dot(tan) < ahead) continue;   // もうすぐ通り過ぎる
-      const f = viewSortedFaces(n, [0, 1, 2, 3]).slice(0, 1).map(x => x.i).filter(i => n.faceZ[i] > z);
+      // 道に沿って向きが変わるときは、そこを通るときの向き（曲がった先の道の向き）で選ぶ
+      const dir = anim.autoHeading ? anim.curve.getTangentAt(ways[k].frac) : null;
+      const f = viewSortedFaces(n, [0, 1, 2, 3], dir).slice(0, 1).map(x => x.i).filter(i => n.faceZ[i] > z);
       if (!f.length) continue;
       upBusy++;
       loadFaces(n, f, z, false, signal).finally(() => { upBusy--; pump(); });
@@ -830,7 +901,7 @@ async function go(p) {
   function sharpen(n, k) {     // debug.noSharpen: 確認用に止める
     if (debug.noSharpen) return;
     const edge = k < 2 || k >= mids.length - 2;
-    upQ.push({ n, z: edge ? Z_TRAVEL : Z_MID, ahead: edge ? 2 : MID_AHEAD });
+    upQ.push({ n, k, z: edge ? Z_TRAVEL : Z_MID, ahead: edge ? 2 : MID_AHEAD });
     pump();
   }   // debug.noSharpen: 確認用に止める
   for (let c = 0; c < Math.min(WAY_CONCURRENCY, mids.length); c++) worker();
@@ -852,13 +923,19 @@ function travelCap(now) {
   // 読めた最後のパノラマの所で止まって待つと、待っている間ずっと崩れた景色を見せることになる
   // 途中のパノラマ待ちは止まらずに這う（WAY_CREEP の速さ）。行き先がまだのときだけ止まる
   let cap = 1, creep = WAY_CREEP;
-  const w = anim.ways?.find(x => x.state === 'wait');
-  if (w) cap = Math.min(cap, w.frac - 0.03);
+  const w = anim.ways?.find(x => x.state === 'wait' && x.frac * anim.len > anim.free);
+  if (w && debug.fade) {
+    // 次の 1 枚が遅れていても、いちばん先の読めた 1 枚から HOLD_AHEAD m までは全速のまま（1 枚飛ばして入れ替えるだけで済む）
+    let far = 0;
+    for (const x of anim.ways) if (x.state === 'ok') far = Math.max(far, x.frac);
+    cap = Math.min(cap, Math.max(w.frac - 0.03, far + HOLD_AHEAD / anim.len));
+  } else if (w) cap = Math.min(cap, w.frac - 0.03);
   if (!anim.B) { if (0.7 < cap) creep = 0; cap = Math.min(cap, 0.7); }
   else if (!anim.B.z3Ready && now - anim.bAt < 1200) { if (0.92 < cap) creep = 0; cap = Math.min(cap, 0.92); }
   anim.creep = creep;
   return cap;
 }
+const HOLD_AHEAD = 30;
 const WAY_CREEP = 0.25;    // 途中のパノラマを待つ間の速さ（全速に対する割合）
 
 function cancelAnim() {
@@ -875,10 +952,8 @@ function arrive(pano) {
   next = null;
   camera.position.set(0, 0, 0);
   for (const p of live) { p.root.position.set(0, 0, 0); p.sphere.position.set(0, 0, 0); }
-  const wasNoPano = document.body.classList.contains('no-pano');
   document.body.classList.remove('no-pano');
-  if (wasNoPano) $('hud')?.classList.add('hidden');
-  setTimeout(() => map.invalidateSize(), 300);
+  fitSize();
   showInfo(pano.g);
   buildMarkers(pano.g);
   updateMap(pano.g);
@@ -910,23 +985,27 @@ function animPos(a, e) {
   if (a.corrFrom < 1 - 1e-4) pos.addScaledVector(a.corr, Math.max(0, (e - a.corrFrom) / (1 - a.corrFrom)));
   return pos;
 }
-const HEADING_LOOKAHEAD = 6, HEADING_TAU = 450;    // 向きを合わせる先の距離 [m]、追いつく時定数 [ms]
+// 向きを合わせる先の距離 [m]、追いつくまでの距離の定数 [m]（録画の向きを 1 コマずつ測った値）、上下も合わせる差の上限 [度]
+const HEADING_LOOKAHEAD = 10, HEADING_DIST = 16, SLOPE_FOLLOW = 4;
 const yawOf = v => ((THREE.MathUtils.radToDeg(Math.atan2(v.x, -v.z)) % 360) + 360) % 360;
 const yawDiff = (to, from) => ((to - from + 540) % 360) - 180;
-// 台形速度プロファイル（立ち上がり 0.25・等速巡航・減速着地 0.32 の C1 連続イージング）
-function easeGlide(t) {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  const a = 0.25, b = 0.32, V = 1 / (1 - 0.5 * (a + b));
-  if (t < a) return 0.5 * V * t * t / a;
-  if (t <= 1 - b) return V * (t - 0.5 * a);
-  return 1 - 0.5 * V * ((1 - t) ** 2) / b;
-}
+// 移動の長さ [ms] と加減速。Apple のマップの録画の路面の動きから測った値に合わせた:
+// 83 m 2.97 s・111 m 3.87 s・116 m 3.96 s・120 m 3.85 s、速さは釣り鐘形で最高は平均の 1.7〜2.1 倍（48〜65 m/s）。
+// 300 m 級は測れていないので、MOVE_MAX で頭打ちにしている
+const MOVE_MAX = 6000;
+const moveDur = L => Math.min(MOVE_MAX, 675 + 29 * L);
+// s0: 始めの傾き（止まった所からは 0。5 次式で、始めの速さが s0、終わりの速さと両端の加速度が 0）
+const easeMove = (t, s0 = 0) => {
+  t = Math.min(1, Math.max(0, t));
+  const t3 = t * t * t;
+  return t3 * (t * (6 * t - 15) + 10) + s0 * (t + t3 * (t * (8 - 3 * t) - 6));
+};
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 // ---- 画面への描画 ----------------------------------------------------------------
 
-const rtOpts = { type: THREE.HalfFloatType, samples: 4, stencilBuffer: true };
+// ステンシルは従来の重ね方（?legacy）だけが使う。付けると中身に関係なく 1 枚 17 ms ほど余計にかかる（Windows の Chrome で実測）
+const rtOpts = { type: THREE.HalfFloatType, samples: 4, stencilBuffer: !debug.fade && !debug.score };
 const rtA = new THREE.WebGLRenderTarget(1, 1, rtOpts);
 const rtB = new THREE.WebGLRenderTarget(1, 1, rtOpts);
 const blend = new THREE.ShaderMaterial({
@@ -936,8 +1015,9 @@ const blend = new THREE.ShaderMaterial({
   fragmentShader: `
     uniform sampler2D a, b; uniform float k; varying vec2 vUv;
     void main() {
-      gl_FragColor = mix(texture2D(a, vUv), texture2D(b, vUv), k);
-      #include <colorspace_fragment>
+      // Apple と同じく、画面に出す値（sRGB）どうしで混ぜる
+      vec4 ca = LinearTosRGB(texture2D(a, vUv)), cb = LinearTosRGB(texture2D(b, vUv));
+      gl_FragColor = vec4(mix(ca.rgb, cb.rgb, k), 1.0);
     }`,
 });
 const blendScene = new THREE.Scene();
@@ -1175,11 +1255,91 @@ function renderScored(cands, primary, primaryPos, secondary = null, skyK = 0) {
   }
 }
 
+// ---- 全画面の入れ替え（既定。Apple のマップの録画を 1 コマずつ見て合わせた）-------------------
+// いま通っている区間の手前の 1 枚 a と先の 1 枚 b を、それぞれ自分のメッシュと球だけで画面全体に描き、
+// 区間を進むにつれて a → b へなめらかに透かして入れ替える。撮影位置をちょうど通るときは 1 枚だけになる。
+// 画素ごとに選ばないので切れ目が出ず、動く車や人は半透明で入れ替わる
+const SEG_MIN = 1.5;                 // これより短い区間では入れ替えない [m]
+let seg = null;                      // { a, b, e0, e1 }: e は anim の曲線の道のりの割合
+const fadeK = t => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
+// 曲線の割合 e より先で、読み終わっているいちばん近い 1 枚
+function nextNode(e) {
+  let best = null;
+  for (const w of anim.ways) {
+    const n = anim.nodes.get(w.id);
+    if (w.state !== 'ok' || !n || n.disposed || (w.frac - e) * anim.len < SEG_MIN || (1 - w.frac) * anim.len < SEG_MIN) continue;
+    if (!best || w.frac < best.e1) best = { b: n, e1: w.frac };
+  }
+  if (!best && anim.B) best = { b: anim.B, e1: 1 };
+  // 遠い 1 枚へ早くから溶かし始めない: 手前に読み込み中の 1 枚があれば、それを待つ（今の 1 枚だけで進む）
+  if (best && (best.e1 - e) * anim.len > HOLD_AHEAD
+    && anim.ways.some(w => (w.state === 'wait' || w.pending) && (w.frac - e) * anim.len >= SEG_MIN && w.frac < best.e1)) return null;
+  return best;
+}
+function stepSegment(e) {
+  if (debug.freeze != null) {         // 確認用: 止める所をいきなり変えても正しく描く
+    seg = { a: anim.origin, b: null, e0: 0, e1: 1 };
+    for (;;) {
+      const n = nextNode(seg.e0);
+      if (!n) break;
+      seg.b = n.b; seg.e1 = n.e1;
+      if (n.e1 >= e || n.e1 >= 1) break;
+      seg = { a: n.b, b: null, e0: n.e1, e1: 1 };
+    }
+  } else {
+    if (!seg || seg.a.disposed) seg = { a: anim.origin, b: null, e0: 0, e1: 1 };
+    if (seg.b && (e >= seg.e1 || seg.b.disposed)) seg = { a: seg.b.disposed ? seg.a : seg.b, b: null, e0: e, e1: 1 };
+    // 溶かし始めたばかりのうちに、もっと近い 1 枚が届いたら、そちらを相手にする
+    if (seg.b && (e - seg.e0) / Math.max(1e-6, seg.e1 - seg.e0) < 0.08) {
+      const n = nextNode(e);
+      if (n && n.b !== seg.b && n.b !== seg.a && n.e1 < seg.e1) seg.b = null;
+    }
+    if (!seg.b) {
+      const n = nextNode(e);
+      if (n && n.b !== seg.a) Object.assign(seg, n, { e0: Math.min(e, n.e1 - 1e-6) });
+    }
+  }
+  return seg.b ? fadeK((e - seg.e0) / Math.max(1e-6, seg.e1 - seg.e0)) : 0;
+}
+// 移動中に行き先を変えたとき: 途中の入れ替えを、新しい曲線の割合に直して続ける（パッと替わらないように）
+function rebaseSegment(prev, len) {
+  if (!seg) return;
+  const e = prev.ease(prev.p), r = prev.len / Math.max(1e-3, len);
+  seg.e0 = (seg.e0 - e) * r;
+  seg.e1 = seg.b ? (seg.e1 - e) * r : 1;
+}
+function renderPano(n, target) {
+  renderer.setRenderTarget(target);
+  renderer.clear(true, true, true);
+  hideAll();
+  n.uniforms.alpha.value = 1;
+  n.sphere.position.copy(camera.position);
+  n.sphere.visible = true;
+  renderer.render(world, camera);
+  n.sphere.visible = false;
+  n.mu.uScoreMode.value = -1;
+  n.meshStyle(255, true);
+  n.root.visible = true;
+  renderer.render(world, camera);
+  n.root.visible = false;
+  n.mu.uScoreMode.value = 0;
+}
+function renderFade(k) {
+  renderPano(seg.a, rtA);
+  if (k > 0.003) renderPano(seg.b, rtB);
+  hideAll();
+  blend.uniforms.k.value = k > 0.003 ? k : 0;
+  renderer.setRenderTarget(null);
+  renderer.clear();
+  renderer.render(blendScene, blendCam);
+}
+
 const FILLS = 3;      // 穴を埋めるのに使うほかのパノラマの数
 const debugFill = { off: false };   // 確認用: true で穴埋めをしない
 let lastFrame = performance.now();
 let lastMapPan = 0;
 const frame = now => {
+  uploadStep();
   for (const p of fading) if (!p.stepFade(now)) fading.delete(p);
   const frameDt = Math.min(100, Math.max(0, now - lastFrame));
   lastFrame = now;
@@ -1240,7 +1400,14 @@ const frame = now => {
       const ahead = Math.min(1, e + HEADING_LOOKAHEAD / Math.max(1, anim.len));
       const tangent = anim.curve.getTangentAt(ahead);
       if (Math.hypot(tangent.x, tangent.z) > 1e-3) {
-        view.yaw += yawDiff(yawOf(tangent), view.yaw) * Math.min(1, frameDt / HEADING_TAU);
+        // Apple と同じく、時間ではなく進んだ距離で追いつく（動き出しと到着でゆっくり、途中で速く回る）
+        const g = 1 - Math.exp(-camVel.length() * frameDt / HEADING_DIST);
+        view.yaw += yawDiff(yawOf(tangent), view.yaw) * g;
+        // 上下も道の勾配へ寄せる。大きく見上げている・見下ろしているときはそのまま
+        // 勾配は今の位置から行き先まで（短い区間の勾配は、別の走行の標高の差で振れる）
+        const to = anim.curve.getPointAt(1).sub(anim.curve.getPointAt(Math.min(e, Math.max(0, 1 - 10 / anim.len))));
+        const slope = Math.atan2(to.y, Math.hypot(to.x, to.z)) * 180 / Math.PI;
+        if (Math.abs(slope - view.pitch) < SLOPE_FOLLOW) view.pitch += (slope - view.pitch) * g;
         applyView();
       }
     }
@@ -1252,8 +1419,8 @@ const frame = now => {
       dest.travelZ3 = loadFaces(dest, travelFaces(dest, cameraLookDir()), Z_TRAVEL, false, moveCtl?.signal)
         .then(() => { dest.z3Ready = true; });
     }
-    // 到着前から行き先の見ている方向の上位 3 面を現在の選択画質で先行取得
-    if (anim.B && !anim.bPrefetched && anim.p > 0.48) {
+    // 減速に入ったら、行き先の見ている方向の上位 3 面を選んだ画質で取り始める（最高速の間は展開の負荷でコマが遅れる）
+    if (anim.B && !anim.bPrefetched && anim.p > (debug.fade ? 0.72 : 0.48)) {
       anim.bPrefetched = true;
       const z = +$('quality').value;
       const top = viewSortedFaces(anim.B).slice(0, 3).map(s => s.i).filter(i => anim.B.faceZ[i] > z);
@@ -1266,10 +1433,15 @@ const frame = now => {
       headingMarker.setLatLng([curLat, curLon]);
       if (now - lastMapPan > 120) {
         lastMapPan = now;
-        map.panTo([curLat, curLon], { animate: false });
+        if (document.body.classList.contains('mini')) centerMap([curLat, curLon], map.getZoom(), false);
       }
     }
 
+    if (debug.fade) {
+      renderFade(stepSegment(e));
+      if (anim.p >= 1 && anim.B && debug.freeze == null) { hideAll(); anim.done(); }
+      return;
+    }
     // 描くのは、読み込めているパノラマのうちカメラにいちばん近い上位候補（スコアモードは連続選定）
     const near = [...anim.nodes.values()].filter(n => !n.disposed)
       .map(n => [n, n.root.position.distanceTo(camera.position)]).sort((a, b) => a[1] - b[1]);
@@ -1315,9 +1487,31 @@ const frame = now => {
 };
 renderer.setAnimationLoop(frame);
 
+// 移動で使うシェーダーを先にコンパイルしておく（しないと、初めての移動の途中で 1 秒ほど止まる）。
+// 出力先（途中の画面か、画面そのものか）で別のシェーダーになるので、使う組み合わせごとに頼む
+const warmed = [];                   // 捨てるとコンパイル済みのシェーダーも消えるので持っておく
+function warmShaders() {
+  const mu = { uOrigin: { value: new THREE.Vector3() }, uMinCos: { value: 0 }, uScoreMode: { value: 1 }, uDistW: { value: 1 } };
+  const geo = new THREE.PlaneGeometry(1, 1);
+  geo.setAttribute('aNormal', geo.getAttribute('normal'));
+  const mesh = new THREE.Scene(), sphere = new THREE.Scene();
+  mesh.add(new THREE.Mesh(geo, meshMaterial(blank, mu)));
+  sphere.add(new THREE.Mesh(sphereGeo, sphereMaterial({})));
+  warmed.push(mesh, sphere);
+  const passes = debug.fade ? [[mesh, camera, rtA], [sphere, camera, rtA], [blendScene, blendCam, null]]
+    : [[mesh, camera, rtS[0]], [sphere, camera, rtSky], [scoreScene, blendCam, rtComp],
+       [scoreScene, blendCam, null], [blurScene, blendCam, null], [blendScene, blendCam, null]];
+  for (const [scene, cam, target] of passes) {
+    renderer.setRenderTarget(target);
+    renderer.compileAsync(scene, cam).catch(() => {});
+  }
+  renderer.setRenderTarget(null);
+}
+warmShaders();
+
 // ---- 隣の印（地面の上の丸）--------------------------------------------------------
 
-let showMarkers = false;
+let showMarkers = new URLSearchParams(location.search).has('markers');   // 確認用（Apple のマップにはない）
 const markers = new THREE.Group();
 world.add(markers);
 const markerGeo = new THREE.RingGeometry(0.32, 0.5, 40).rotateX(-Math.PI / 2);
@@ -1343,21 +1537,33 @@ function buildMarkers(g) {
     markers.add(m);
   }
 }
-$('show-markers')?.addEventListener('change', e => {
-  showMarkers = e.target.checked;
-  if (!showMarkers && hovered) {
-    hovered.children[1].material = markerFillMat;
-    hovered = null;
-  }
-});
-
 // ---- 視点（慣性・滑らかなズーム・マルチタッチ・北向き）------------------------------
 
-const view = { yaw: 0, pitch: 0, fov: FOV_DEFAULT };      // yaw: 北 0、東 90（度）
+const el = renderer.domElement;
+const view = { yaw: 0, pitch: 0, fov: FOV_DEFAULT };      // yaw: 北 0、東 90（度）。fov: 水平の画角
 const vel = { yaw: 0, pitch: 0 };                         // ドラッグ後の慣性 [度/ms]
 let targetFov = FOV_DEFAULT;
-let moveFovBoost = 0;
 let compassAnim = null;                                   // { from, diff, t0, dur }
+let hfovNow = FOV_DEFAULT;                                // 今見えている横の画角 [度]
+let turn = 0;                                             // ←→ で回る向き（-1, 0, 1）
+const TURN_SPEED = 0.06;                                  // [度/ms]
+
+// 縦の画角 [度]
+function vfov() {
+  const a = el.clientWidth / Math.max(1, el.clientHeight);
+  const v = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(view.fov / 2)) / a));
+  return Math.min(VFOV_MAX, v);
+}
+// 画面上の (dx, dy) 画素ぶん見回す。Apple のマップで測った式:
+//   縦は dy × 縦の画角 / 高さ。横は dx × 横の画角 / 幅 を、押している所の仰角の余弦で割る
+//   （押している所の仰角 = 視点の仰角 + 画面の中心からの高さ × 縦の画角。上下を向くほど大きく回る）
+function lookBy(dx, dy, clientY) {
+  const r = el.getBoundingClientRect(), v = vfov();
+  const elev = view.pitch + (1 - 2 * (clientY - r.top) / r.height) * v;
+  const c = Math.max(0.03, Math.abs(Math.cos(THREE.MathUtils.degToRad(elev))));
+  view.yaw -= dx * hfovNow / r.width / c;
+  view.pitch += dy * v / r.height;
+}
 
 function stepCameraMotion(now, dt) {
   let changed = false;
@@ -1384,56 +1590,38 @@ function stepCameraMotion(now, dt) {
     view.fov = targetFov;
     changed = true;
   }
-  const targetBoost = anim
-    ? Math.min(2.0, anim.v * Math.sin(Math.PI * Math.min(1, anim.p)) * (anim.len / 18) * 1.1)
-    : 0;
-  if (Math.abs(targetBoost - moveFovBoost) > 0.01) {
-    moveFovBoost += (targetBoost - moveFovBoost) * Math.min(1, dt / 200);
-    changed = true;
-  } else if (moveFovBoost !== targetBoost) {
-    moveFovBoost = targetBoost;
+  // ←→ を押している間は回り続ける
+  if (turn) {
+    view.yaw += turn * TURN_SPEED * dt;
     changed = true;
   }
   if (changed) applyView();
 }
 
 function updateFovCone() {
-  const elMarker = headingMarker?.getElement();
-  if (!elMarker) return;
-  const wrap = elMarker.querySelector('.fov-wrap');
+  const wrap = headingMarker?.getElement()?.querySelector('.puck');
   if (wrap) wrap.style.transform = `rotate(${view.yaw}deg)`;
-  const path = elMarker.querySelector('.fov-cone path');
-  if (path) {
-    const vRad = THREE.MathUtils.degToRad(view.fov);
-    const aspect = innerWidth / Math.max(1, innerHeight);
-    const hFov = Math.max(35, Math.min(115, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(vRad / 2) * aspect))));
-    const half = THREE.MathUtils.degToRad(hFov / 2);
-    const r = 30, cx = 32, cy = 32;
-    const x1 = (cx - r * Math.sin(half)).toFixed(2), y1 = (cy - r * Math.cos(half)).toFixed(2);
-    const x2 = (cx + r * Math.sin(half)).toFixed(2), y2 = (cy - r * Math.cos(half)).toFixed(2);
-    path.setAttribute('d', `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 0 1 ${x2} ${y2} Z`);
-  }
 }
 
-const DIR_LABELS = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
+const DIR_LABELS = ['北', '東', '南', '西'];      // Apple のマップと同じく 4 方位だけ
 
 function applyView() {
   view.pitch = Math.max(PITCH_MIN, Math.min(PITCH_MAX, view.pitch));
   view.fov = Math.max(FOV_MIN, Math.min(FOV_MAX, view.fov));
   view.yaw = ((view.yaw % 360) + 360) % 360;
   const y = THREE.MathUtils.degToRad(view.yaw), p = THREE.MathUtils.degToRad(view.pitch);
-  camera.fov = Math.min(88, view.fov + moveFovBoost);
+  camera.fov = vfov();
+  // VFOV_MAX に当たっているときは、実際に見えている横の画角
+  hfovNow = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect));
   camera.updateProjectionMatrix();
   camera.quaternion.setFromEuler(new THREE.Euler(p, -y, 0, 'YXZ'));
   $('compass-ring')?.style.setProperty('transform', `rotate(${-view.yaw}deg)`);
   const lbl = $('compass-label');
-  if (lbl) lbl.textContent = DIR_LABELS[Math.round(view.yaw / 45) % 8];
-  $('compass')?.classList.toggle('north', Math.min(view.yaw, 360 - view.yaw) < 2);
+  if (lbl) lbl.textContent = DIR_LABELS[Math.round(view.yaw / 90) % 4];
   updateFovCone();
   scheduleHash();
 }
 
-const el = renderer.domElement;
 const activePointers = new Map();
 let drag = null;
 let pinch = null;
@@ -1472,27 +1660,25 @@ el.addEventListener('pointermove', e => {
   }
   if (!drag) { hover(e); return; }
   const now = performance.now();
-  const k = view.fov / innerHeight;          // 1 画素あたりの角度
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
   const dt = now - drag.lastT;
+  const y0 = view.yaw, p0 = view.pitch;
+  lookBy(e.clientX - drag.lastX, e.clientY - drag.lastY, e.clientY);
   if (dt > 0) {
-    const instVx = -(e.clientX - drag.lastX) * k / dt;
-    const instVy = (e.clientY - drag.lastY) * k / dt;
     const w = Math.min(1, dt / 40);
-    drag.vx += (instVx - drag.vx) * w;
-    drag.vy += (instVy - drag.vy) * w;
+    drag.vx += ((view.yaw - y0) / dt - drag.vx) * w;
+    drag.vy += ((view.pitch - p0) / dt - drag.vy) * w;
   }
   drag.lastX = e.clientX; drag.lastY = e.clientY; drag.lastT = now;
-  view.yaw = drag.yaw - dx * k;
-  view.pitch = drag.pitch + dy * k;
   applyView();
 });
 function endPointer(e, cancel = false) {
   activePointers.delete(e.pointerId);
   if (activePointers.size < 2) pinch = null;
   const wasClick = !cancel && !wasPinch && drag && drag.moved < 5;
-  if (drag && !cancel && !wasClick && performance.now() - drag.lastT < 100) {
+  // マウスは離した所でぴたりと止まる（Apple のマップと同じ）。慣性は指だけ
+  if (drag && !cancel && !wasClick && e.pointerType !== 'mouse' && performance.now() - drag.lastT < 100) {
     vel.yaw = Math.max(-0.4, Math.min(0.4, drag.vx));
     vel.pitch = Math.max(-0.3, Math.min(0.3, drag.vy));
   }
@@ -1515,42 +1701,49 @@ el.addEventListener('wheel', e => {
     return;
   }
   vel.yaw = 0; vel.pitch = 0; compassAnim = null;
-  const k = (view.fov / innerHeight) * 0.5;
-  view.yaw += e.deltaX * k;
-  view.pitch -= e.deltaY * k;
+  const u = e.deltaMode === 1 ? 33 : 1;         // Firefox は行単位で来る
+  lookBy(-e.deltaX * u, -e.deltaY * u, e.clientY);
   applyView();
 }, { passive: false });
-$('btn-more')?.addEventListener('click', () => { $('hud')?.classList.toggle('hidden'); });
 addEventListener('keydown', e => {
-  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey || !current) return;
   vel.yaw = 0; vel.pitch = 0; compassAnim = null;
   if (anim) anim.autoHeading = false;
-  const step = view.fov / 15;
-  if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') view.yaw -= step;
-  else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') view.yaw += step;
+  const step = 5;
+  if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') turn = -1;
+  else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') turn = 1;
   else if (e.key === 'ArrowUp' && e.shiftKey) view.pitch += step;
   else if (e.key === 'ArrowDown' && e.shiftKey) view.pitch -= step;
   else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { e.preventDefault(); stepForward(1); return; }
   else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { e.preventDefault(); stepForward(-1); return; }
-  else if (e.key === '+' || e.key === '=') { e.preventDefault(); targetFov = Math.max(FOV_MIN, targetFov - 8); return; }
-  else if (e.key === '-') { e.preventDefault(); targetFov = Math.min(FOV_MAX, targetFov + 8); return; }
   else return;
   e.preventDefault();
   applyView();
 });
+addEventListener('keyup', e => {
+  if (/^(ArrowLeft|a)$/i.test(e.key) && turn < 0) turn = 0;
+  if (/^(ArrowRight|d)$/i.test(e.key) && turn > 0) turn = 0;
+});
+addEventListener('blur', () => { turn = 0; });
 $('compass').onclick = () => {
   vel.yaw = 0; vel.pitch = 0;
   const diff = ((0 - view.yaw + 540) % 360) - 180;
   if (Math.abs(diff) < 0.2) { view.yaw = 0; applyView(); return; }
   compassAnim = { from: view.yaw, diff, t0: performance.now(), dur: Math.min(600, 260 + Math.abs(diff) * 2.2) };
 };
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
+// 全画面と小窓の切り替え（0.25 秒で伸び縮みする）でも、窓の大きさの変更でも、ビューアの枠に合わせる
+let sizeW = 0, sizeH = 0;
+function fitSize() {
+  const w = $('pano').clientWidth, h = $('pano').clientHeight;
+  if (!w || !h || (w === sizeW && h === sizeH)) return;
+  sizeW = w; sizeH = h;
+  camera.aspect = w / h;
+  renderer.setSize(w, h);
   resizeTargets();
-  updateFovCone();
-});
+  applyView();
+  frame(performance.now());               // 大きさを変えると消えるので、同じコマの中で描き直す（ちらつき防止）
+}
+new ResizeObserver(fitSize).observe($('pano'));
 
 const raycaster = new THREE.Raycaster();
 function rayFrom(e) {
@@ -1599,13 +1792,13 @@ function pick(e) {
   return null;
 }
 
-// クリックした画面座標に出る白い真円の二重リング（Apple Look Around のクリック反応）
+// クリックした所に出る白い二重の輪（Apple のマップの録画から: 0.6 秒で外側が 14→72 px に広がり、内側は 0.1 秒後に現れる）
 function showClickReticle(clientX, clientY) {
   const r = document.createElement('div');
   r.className = 'click-reticle';
   r.style.left = `${clientX}px`;
   r.style.top = `${clientY}px`;
-  r.addEventListener('animationend', () => r.remove(), { once: true });
+  setTimeout(() => r.remove(), 600);
   document.body.appendChild(r);
 }
 
@@ -1613,7 +1806,7 @@ function bumpFlash() {
   const d = document.createElement('div');
   d.className = 'bump-flash';
   d.addEventListener('animationend', () => d.remove(), { once: true });
-  document.body.appendChild(d);
+  $('viewer').appendChild(d);
 }
 
 let hovered = null;
@@ -1633,32 +1826,17 @@ function hover(e) {
   el.style.cursor = hovered ? 'pointer' : '';
 }
 
-// ダブルクリックで押した所へ寄せてズームする。1 回目のクリックの移動は DBL_WAIT ms だけ待ってから始め、
-// その間に 2 回目が来たら移動しない（待つ間もサーバーへの問い合わせは進めるので、たいてい遅れない）
-const DBL_WAIT = 220, STATUS_DELAY = 800;
-let lastDbl = 0;
-const isDouble = async t0 => { await sleep(Math.max(0, DBL_WAIT - (performance.now() - t0))); return lastDbl > t0; };
-el.addEventListener('dblclick', e => {
-  lastDbl = performance.now();
-  if (!current) return;
-  const r = el.getBoundingClientRect();
-  const ray = new THREE.Raycaster();
-  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-  const d = ray.ray.direction;
-  const yaw = yawOf(d), pitch = THREE.MathUtils.radToDeg(Math.asin(Math.max(-1, Math.min(1, d.y))));
-  // 押した向きへ半分寄せ、画角を 0.6 倍に（なめらかに: compassAnim と targetFov の補間に任せる）
-  compassAnim = { from: view.yaw, diff: yawDiff(yaw, view.yaw) * 0.5, t0: performance.now(), dur: 320 };
-  view.pitch += (pitch - view.pitch) * 0.5;
-  targetFov = Math.max(FOV_MIN, targetFov * 0.6);
-  applyView();
-});
-
+// 続けて押した 2 回目（ダブルクリック）は無視する。1 回目の移動だけが始まる（Apple のマップと同じくズームはしない）
+const STATUS_DELAY = 800, DBL_IGNORE = 350;
+let lastClick = { t: -1e9, x: 0, y: 0 };
 async function click(e) {
   if (!current) return;
-  const t0 = performance.now();
+  const t0 = performance.now(), again = t0 - lastClick.t < DBL_IGNORE && Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) < 8;
+  lastClick = { t: t0, x: e.clientX, y: e.clientY };
+  if (again) return;
   const h = pick(e);
   if (!h) return;
-  if (h.marker) { if (!(await isDouble(t0))) go(h.marker.userData); return; }
+  if (h.marker) { go(h.marker.userData); return; }
   if (h.dist > CLICK_MAX) return;
   // すぐ横の垂直な壁（建物の正面など）を押したときは移動しない（Apple と同じ）
   if (h.dist < 6 && Math.abs(h.normal.y) < 0.35) return;
@@ -1676,7 +1854,7 @@ async function click(e) {
       const dd = Math.hypot(nb.e - e_, nb.n - n_);
       if (dd < bd) { bd = dd; best = nb; }
     }
-    if (best) { if (!(await isDouble(t0))) go(best); return; }
+    if (best) { go(best); return; }
   }
   // 押した点の緯度経度にいちばん近いパノラマをサーバーに聞く（同じ日の撮影を優先）
   const p = refOrigin.g.pano;
@@ -1690,11 +1868,9 @@ async function click(e) {
     if (!q.id) throw new Error(q.error || 'none');     // warm=1 のときは無くても 200 で返る
     clearTimeout(slow);
     status('');
-    if (await isDouble(t0)) return;
     go(q);
   } catch (ex) {
     clearTimeout(slow);
-    if (await isDouble(t0)) return;
     bumpFlash();
     status('その先には Look Around がありません', true);
     setTimeout(() => status(''), 2000);
@@ -1718,8 +1894,9 @@ function stepForward(sign) {
 
 // ---- 高解像度の面の画像 --------------------------------------------------------------
 
-function viewSortedFaces(pano, faces = [0, 1, 2, 3, 4, 5]) {
-  const ld = cameraLookDir();
+// dir（three.js の向き）を渡すと、今見ている向きの代わりにその向きで選ぶ
+function viewSortedFaces(pano, faces = [0, 1, 2, 3, 4, 5], dir = null) {
+  const ld = dir ?? cameraLookDir();
   const enu = new THREE.Vector3(ld.x, -ld.z, ld.y).normalize();
   return faces.map(i => {
     const C = pano.g.faces[i].C;
@@ -1766,8 +1943,7 @@ function fmtDate(iso) {
 function showInfo(g) {
   const p = g.pano;
   $('title').textContent = fmtDate(p.date);
-  $('sub').textContent = `${(+p.lat).toFixed(6)}, ${(+p.lon).toFixed(6)}` +
-    (p.type ? ` ・ ${p.type === 'car' ? '車' : '徒歩'}` : '') + ` ・ 隣 ${g.neighbors.length}`;
+  $('sub').textContent = `${(+p.lat).toFixed(6)}, ${(+p.lon).toFixed(6)}` + (p.type ? ` ・ ${p.type === 'car' ? '車' : '徒歩'}` : '');
   const sel = $('dates');
   sel.innerHTML = '';
   const opts = [p, ...g.dates].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -1785,10 +1961,12 @@ $('dates').onchange = e => go(e.target.selectedOptions[0]._pano);
 
 // ---- 地図と、Look Around のある場所 --------------------------------------------------
 
-const map = L.map('map', { zoomControl: true }).setView([35.6595, 139.7005], 16);
+const map = L.map('map', { zoomControl: false }).setView([35.6595, 139.7005], 16);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 20, maxNativeZoom: 19, attribution: '© OpenStreetMap contributors',
+  maxZoom: 20, maxNativeZoom: 19, className: 'osm', attribution: '© OpenStreetMap contributors',
 }).addTo(map);
+map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a> ・ 画像 © Apple');
+L.control.zoom({ position: 'bottomright', zoomInTitle: '拡大', zoomOutTitle: '縮小' }).addTo(map);
 
 // 被覆タイル（z17）の撮影の線を、表示中のタイルごとに描く。z15 未満は量が多すぎるので描かない。
 const COVERAGE_MIN_ZOOM = 15;
@@ -1850,14 +2028,15 @@ const CoverageLayer = L.GridLayer.extend({
 });
 new CoverageLayer({ maxZoom: 20, updateWhenZooming: false, keepBuffer: 1, zIndex: 5 }).addTo(map);
 
-const hint = L.control({ position: 'bottomleft' });
+const hint = L.control({ position: 'topleft' });
 hint.onAdd = () => {
   const d = L.DomUtil.create('div', 'cov-hint');
-  d.textContent = '拡大すると Look Around のある道が青く表示されます';
+  d.textContent = '拡大すると、Look Around のある道が青く表示されます';
   return d;
 };
 hint.addTo(map);
-const updateHint = () => hint.getContainer().style.display = map.getZoom() < COVERAGE_MIN_ZOOM ? '' : 'none';
+const updateHint = () => { hint.getContainer().textContent = map.getZoom() < COVERAGE_MIN_ZOOM
+  ? '拡大すると、Look Around のある道が青く表示されます' : '青い道をクリックすると Look Around が開きます'; };
 map.on('zoomend', updateHint);
 updateHint();
 
@@ -1878,41 +2057,87 @@ map.on('click', async e => {
 function updateMap(g) {
   const ll = [g.pano.lat, g.pano.lon];
   if (!headingMarker) {
-    const html = '<div class="fov-wrap"><svg class="fov-cone" viewBox="0 0 64 64" width="64" height="64"><defs><radialGradient id="fovGrad" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#2f8cff" stop-opacity="0.58"/><stop offset="100%" stop-color="#2f8cff" stop-opacity="0"/></radialGradient></defs><path fill="url(#fovGrad)"/></svg><span class="fov-dot"><svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="10.5" r="2.6"/><circle cx="11" cy="10.5" r="2.6"/><path d="M2.6 9.5L4.2 4.6h2.2l1 3.4M13.4 9.5L11.8 4.6H9.6l-1 3.4M6.8 6.5h2.4"/></svg></span></div>';
+    // 白い丸に青い双眼鏡、見ている向き（水平 75°）に薄い扇
+    const html = `<div class="puck"><svg viewBox="-148 -148 296 296" width="296" height="296">
+      <defs><radialGradient id="cone" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="148"><stop offset="0" stop-color="#5a9bff" stop-opacity=".6"/><stop offset="1" stop-color="#5a9bff" stop-opacity="0"/></radialGradient></defs>
+      <path d="M0 0L-90.1 -117.4A148 148 0 0 1 90.1 -117.4Z" fill="url(#cone)"/></svg>
+      <span class="puck-dot"><svg viewBox="0 0 24 24" width="28" height="28"><use href="#i-binoculars"/></svg></span></div>`;
     headingMarker = L.marker(ll, {
-      icon: L.divIcon({ className: 'pano-marker', html, iconSize: [64, 64], iconAnchor: [32, 32] }),
+      icon: L.divIcon({ className: 'pano-marker', html, iconSize: [296, 296], iconAnchor: [148, 148] }),
       interactive: false, zIndexOffset: 1000,
     }).addTo(map);
   } else headingMarker.setLatLng(ll);
-  if (map.getZoom() < 17) map.setView(ll, 18); else map.panTo(ll);
+  centerMap(ll, map.getZoom() < 15 ? 17 : map.getZoom());
   neighborLayer.clearLayers();
   applyView();
 }
 
-function toggleMapSize() {
-  $('map-wrap').classList.toggle('big');
-  setTimeout(() => map.invalidateSize(), 300);
+// 小窓のときは、小窓に隠れない所の真ん中に今の位置を置く
+const MINI_W = 453;            // 小窓の幅（style.css と同じ。伸び縮みの途中でも使えるように決め打ち）
+function centerMap(ll, zoom = map.getZoom(), animate = true) {
+  const mini = document.body.classList.contains('mini') && innerWidth > 900;
+  const shift = mini ? [-(MINI_W + 20) / 2, 0] : [0, 0];
+  const c = map.unproject(map.project(ll, zoom).add(shift), zoom);
+  if (zoom !== map.getZoom()) map.setView(c, zoom, { animate: false });
+  else map.panTo(c, { animate });
 }
-$('map-toggle').onclick = toggleMapSize;
-if ($('btn-map-toggle')) $('btn-map-toggle').onclick = toggleMapSize;
 
-// ---- URL（#id/build_id/yaw/pitch/fov）-------------------------------------------
+// 全画面 ⇔ 小窓（地図の上の左下）
+function setMini(on) {
+  document.body.classList.toggle('mini', on);
+  $('menu').hidden = true;
+  if (current) centerMap([current.g.pano.lat, current.g.pano.lon], map.getZoom(), false);
+}
+$('btn-collapse').onclick = () => setMini(true);
+$('btn-expand').onclick = () => setMini(false);
+
+// 完了: ビューアを閉じて地図だけにする
+$('btn-done').onclick = () => {
+  token++;                                  // 進行中の go() を終わらせる
+  moveCtl?.abort(); prefCtl?.abort(); qualCtl?.abort();
+  cancelAnim();
+  if (current) current.quality = null;      // 読みかけで閉じても、次に開いたときに残りを読む
+  current = next = null;
+  turn = 0;
+  $('menu').hidden = true;
+  document.body.classList.add('no-pano');
+  document.body.classList.remove('mini');
+  headingMarker?.remove();
+  headingMarker = null;
+  clearTimeout(hashTimer);
+  history.replaceState(null, '', location.pathname + location.search);
+  status('');
+};
+
+// … のメニュー
+$('btn-more').onclick = e => { e.stopPropagation(); $('menu').hidden = !$('menu').hidden; };
+addEventListener('pointerdown', e => { if (!e.target.closest('#menu, #btn-more')) $('menu').hidden = true; }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape') $('menu').hidden = true; });
+$('btn-share').onclick = async () => {
+  $('menu').hidden = true;
+  writeHash();
+  try { await navigator.clipboard.writeText(location.href); status('リンクをコピーしました'); }
+  catch { status('コピーできませんでした', true); }
+  setTimeout(() => status(''), 1500);
+};
+
+// ---- URL（#id/build_id/yaw/pitch。古いリンクの 5 番目の画角は使わない）-----------------
 
 let hashTimer = 0;
 function scheduleHash() {
   clearTimeout(hashTimer);
-  hashTimer = setTimeout(() => {
-    if (!current) return;
-    const p = current.g.pano;
-    history.replaceState(null, '', `#${p.id}/${p.build_id}/${view.yaw.toFixed(1)}/${view.pitch.toFixed(1)}/${view.fov.toFixed(0)}`);
-  }, 300);
+  hashTimer = setTimeout(writeHash, 300);
+}
+function writeHash() {
+  if (!current) return;
+  const p = current.g.pano;
+  history.replaceState(null, '', `#${p.id}/${p.build_id}/${view.yaw.toFixed(1)}/${view.pitch.toFixed(1)}`);
 }
 
 function fromHash() {
   const m = location.hash.match(/^#(\d+)\/(\d+)(?:\/([\d.-]+)\/([\d.-]+)(?:\/([\d.]+))?)?/);
   if (!m) return false;
   if (m[3]) { view.yaw = +m[3]; view.pitch = +m[4]; }
-  if (m[5]) { view.fov = +m[5]; targetFov = view.fov; }
   applyView();
   go({ id: m[1], build_id: m[2] });
   return true;

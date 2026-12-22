@@ -3,20 +3,42 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Look Around ビューア</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="no-pano">
-<div id="pano"></div>
+<!-- 図形（自作） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-collapse" viewBox="0 0 20 20"><path d="M18 2L11.6 8.4M11.4 3.6v5h5M2 18l6.4-6.4M8.6 16.4v-5h-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 20 20"><path d="M11.4 8.6L17.6 2.4M12.4 2.2h5.4v5.4M8.6 11.4L2.4 17.6M7.6 17.8H2.2v-5.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 20 20"><g fill="currentColor"><circle cx="3" cy="10" r="1.75"/><circle cx="10" cy="10" r="1.75"/><circle cx="17" cy="10" r="1.75"/></g></symbol>
+  <symbol id="i-share" viewBox="0 0 20 20"><path d="M10 12.5V2M6.6 5.2L10 1.8l3.4 3.4M6.5 8H4v10.2h12V8h-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-binoculars" viewBox="0 0 24 24"><path fill="currentColor" d="M6.3 4.2h3.2c.5 0 .9.4.9.9v2.1h3.2V5.100c0-.5.4-.9.9-.9h3.200c.4 0 .8.300.9.700l2.900 9.600a4.600 4.600 0 1 1-8.700 1.900v-2.300h-1.600v2.300a4.600 4.600 0 1 1-8.700-1.900L5.400 4.900c.1-.4.5-.7.9-.7z"/></symbol>
+</svg>
 
-<div id="hud">
-  <div id="info">
-    <b id="title">地図をクリックして場所を選ぶ</b>
-    <div id="sub"></div>
+<div id="map"></div>
+
+<div id="viewer">
+  <div id="pano"></div>
+  <div id="top-actions">
+    <button id="btn-collapse" class="ctl" title="小さくする" aria-label="小さくする"><svg width="19" height="19"><use href="#i-collapse"/></svg></button>
+    <button id="btn-more" class="ctl" title="オプション" aria-label="オプション"><svg width="19" height="19"><use href="#i-more"/></svg></button>
+    <button id="btn-expand" class="ctl" title="全画面にする" aria-label="全画面にする"><svg width="19" height="19"><use href="#i-expand"/></svg></button>
+    <button id="btn-done" class="ctl">完了</button>
   </div>
-  <div id="controls">
-    <label>画質
+  <button id="compass" title="北を向く" aria-label="北を向く">
+    <svg id="compass-ring" viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+      <circle cx="18" cy="18" r="14" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="2.4" stroke-dasharray=".8 6.530" stroke-dashoffset=".4"/>
+      <path d="M18 1.800l3 5h-6z" fill="#ff453a"/>
+    </svg>
+    <span id="compass-label">北</span>
+  </button>
+  <div id="menu" hidden>
+    <div class="row info"><b id="title"></b><span id="sub"></span></div>
+    <label class="row" id="dates-wrap" hidden><span>撮影日</span><select id="dates"></select></label>
+    <label class="row"><span>画質</span>
       <select id="quality">
         <option value="4">低</option>
         <option value="2" selected>標準</option>
@@ -24,33 +46,12 @@
         <option value="0">最高</option>
       </select>
     </label>
-    <label id="dates-wrap" hidden>撮影日
-      <select id="dates"></select>
-    </label>
-    <label class="toggle"><input type="checkbox" id="show-markers"> 隣の印</label>
+    <button class="row" id="btn-share"><span>リンクをコピー</span><svg width="19" height="19"><use href="#i-share"/></svg></button>
   </div>
+  <svg id="mini-mark" width="16" height="16" aria-hidden="true"><use href="#i-binoculars"/></svg>
+  <div id="credit">画像 © Apple</div>
 </div>
-<div id="status"></div>
-
-<div id="top-actions">
-  <button id="btn-map-toggle" title="地図を大きく / 小さく">⤢</button>
-  <button id="btn-more" title="情報・設定の表示切替">…</button>
-</div>
-<div id="compass" title="北を向く">
-  <svg id="compass-ring" viewBox="0 0 44 44" width="44" height="44" aria-hidden="true">
-    <circle cx="22" cy="22" r="19" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.2" stroke-dasharray="1.5 3.47"/>
-    <polygon points="22,2 19,7.5 25,7.5" fill="#ff453a"/>
-  </svg>
-  <span id="compass-label">北</span>
-</div>
-
-<div id="map-wrap">
-  <div id="map"></div>
-  <button id="map-toggle" title="地図を大きく / 小さく">⤢</button>
-</div>
-
-<div id="help">クリック: 移動 ・ ドラッグ/スクロール: 見回す ・ ピンチ/Ctrl+ホイール: ズーム ・ ↑↓/WS: 前後 ・ ←→/AD: 回転</div>
-<div id="credit">画像 © Apple ・ 地図 © OpenStreetMap contributors</div>
+<div id="status" role="status"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script type="importmap">

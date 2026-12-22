@@ -122,8 +122,17 @@ def faces_bundle(pid, bid, faces, zoom):
 
 def prefetch_travel(items, keep_stretched=False, watertight=False, yaw=None):
     """途中パノラマの先頭最大 8 枚をバックグラウンドで事前取得・キャッシュする。
-    yaw（進む向き）があれば、mt/7 を取った直後にその向きの正面 1 面のズーム 4 も取っておく。"""
-    def _job(pid, bid, zoom):
+    yaw（見ている向き）があれば、mt/7 を取った直後に正面 1 面のズーム 4 も取っておく。
+    進む向きを見ているとき（±60°）は、ブラウザが道に沿って向きを変えるので、そこでの道の向きの面を選ぶ。"""
+    def _heading(i):
+        a, b = items[max(0, i - 1)], items[min(len(items) - 1, i + 1)]
+        dx = (b["lon"] - a["lon"]) * math.cos(math.radians(a["lat"]))
+        dy = b["lat"] - a["lat"]
+        return math.degrees(math.atan2(dx, dy)) if (dx or dy) else yaw
+
+    follow = yaw is not None and abs((_heading(0) - yaw + 180) % 360 - 180) <= 60
+
+    def _job(pid, bid, zoom, yaw):
         try:
             if yaw is not None:
                 _face_pool.submit(face_jpeg, pid, bid, front_face(pano_geometry(pid, bid), yaw), zoom)
@@ -134,7 +143,8 @@ def prefetch_travel(items, keep_stretched=False, watertight=False, yaw=None):
     # Apple と同じく、最初の 2 枚と最後の 2 枚（ゆっくり動く所）は正面をズーム 3、中ほどはズーム 4
     n = len(items)
     for i, q in enumerate(items):
-        _prefetch_pool.submit(_job, int(q["id"]), int(q["build_id"]), 3 if (i < 2 or i >= n - 2) else 4)
+        _prefetch_pool.submit(_job, int(q["id"]), int(q["build_id"]), 3 if (i < 2 or i >= n - 2) else 4,
+                              _heading(i) if follow else yaw)
 
 
 def http_session():
@@ -663,9 +673,68 @@ def _drop_detours(out, prefer_t):
 
 SPACING_END, SPACING_RAMP, SPACING_MID = 4.0, 25.0, (10.0, 20.0)   # 途中のパノラマの間隔 [m]（撮影はおよそ 5 m おきなので、端は 4 m 以上で次を採る）
 MAX_WAYPOINTS = 20
+CAPTURE_STEP = 4.5      # 車の撮影の間隔の目安 [m]。間隔はこの半分まで短くてもよい（いちばん近い 1 枚を採る）
 
 
-def path_panos(lat0, lon0, lat1, lon1, prefer_t=None, exclude=(), spacing=None, width=6.0):
+def _run_path(nodes, bx, by, t_ref, spacing_at, exclude, ratio=1.25, lead=14.0):
+    """1 回の走行だけをたどる道筋。t_ref に撮った 1 枚から、撮った順に前後へたどって、もう一方の端に着くまで。
+
+    Apple のマップと同じく、途中で別の走行や別の車線へ乗り移らない（車・日差し・車線が途中で変わらない）。
+    端から lead m 以内を通らない、遠回り（直線の ratio 倍より長い）、撮影が途切れている、のどれかなら None。
+    返すのは (もう一方の端との近さ [m], 途中のパノラマ)。並びは常に始点 → 行き先。
+    """
+    L = math.hypot(bx, by)
+    run = sorted((nd for nd in nodes if abs(nd[2] - t_ref) < SAME_RUN), key=lambda nd: nd[2])
+    if len(run) < 3:
+        return None
+    i0 = min(range(len(run)), key=lambda i: abs(run[i][2] - t_ref))
+    if abs(run[i0][2] - t_ref) > 1.0:
+        return None
+    at_end = math.hypot(run[i0][0] - bx, run[i0][1] - by) < math.hypot(run[i0][0], run[i0][1])
+    gx, gy = (0.0, 0.0) if at_end else (bx, by)         # たどって着きたい端
+    best = None
+    for step in (1, -1):
+        chain, total, i = [run[i0]], 0.0, i0
+        near = (math.hypot(run[i0][0] - gx, run[i0][1] - gy), 0)
+        while 0 <= i + step < len(run):
+            a, b = run[i], run[i + step]
+            d = math.hypot(b[0] - a[0], b[1] - a[1])
+            if d > 16.0:                                 # 撮影が途切れている
+                break
+            i += step
+            total += d
+            if total > max(L * ratio, L + 25.0):
+                break
+            chain.append(b)
+            g = math.hypot(b[0] - gx, b[1] - gy)
+            if g < near[0]:
+                near = (g, len(chain) - 1)
+        if near[0] <= lead and (best is None or near[0] < best[0]):
+            best = (near[0], chain[:near[1] + 1])
+    if best is None:
+        return None
+    chain = best[1][::-1] if at_end else best[1]
+    ux, uy = bx / L, by / L
+    # 端のすぐ横や後ろの 1 枚は使わない（動き出しと到着で横へ寄り道する）
+    along = [nd[0] * ux + nd[1] * uy for nd in chain]
+    chain = [nd for nd, a in zip(chain, along) if 3.0 < a < L - 3.0 or (math.hypot(nd[0], nd[1]) > 14 and math.hypot(nd[0] - bx, nd[1] - by) > 14)]
+    cum, px, py, pos = 0.0, 0.0, 0.0, []
+    for nd in chain:
+        cum += math.hypot(nd[0] - px, nd[1] - py); px, py = nd[0], nd[1]
+        pos.append(cum)
+    total = cum + math.hypot(bx - px, by - py)
+    if total > max(L * ratio, L + 25.0):
+        return None
+    out, last = [], 0.0
+    for nd, c in zip(chain, pos):
+        if nd[3].id in exclude or c - last < spacing_at(c, total) - CAPTURE_STEP / 2 or total - c < SPACING_END - 0.5:
+            continue
+        out.append(dict(summary(nd[3]), along=float(c)))
+        last = c
+    return (best[0], _limit_even(out, MAX_WAYPOINTS)) if out else None
+
+
+def path_panos(lat0, lon0, lat1, lon1, prefer_t=None, exclude=(), spacing=None, width=6.0, dest_t=None):
     """2 点を結ぶ道路・撮影軌跡に沿ったパノラマを、約 spacing m おきに返す。
 
     近傍パノラマ間の距離グラフ上で Dijkstra 最短経路（同じ撮影日を優先）を求め、
@@ -713,6 +782,13 @@ def path_panos(lat0, lon0, lat1, lon1, prefer_t=None, exclude=(), spacing=None, 
             same_run = True if prefer_t is None else (abs(t.t[i] - prefer_t) < SAME_RUN)
             same_day = True if prefer_t is None else (abs(t.t[i] - prefer_t) < SAME_DAY)
             nodes.append((float(x[i]), float(y[i]), float(t.t[i]), q, same_run, same_day))
+
+    # まず 1 回の走行だけで行けるか: 行き先を撮った走行 → いまの場所を撮った走行（Apple も行き先の走行をたどる）。
+    # 始点（行き先）から離れた車線を走った走行より、近くを通った走行を選ぶ
+    runs = [r for t_ref in (dest_t, prefer_t) if t_ref is not None
+            and (r := _run_path(nodes, bx, by, t_ref, spacing_at, exclude)) is not None]
+    if runs:
+        return (runs[0] if len(runs) == 1 or runs[0][0] <= runs[1][0] + 6.0 else runs[1])[1]
 
     def _cap_nodes(sub):
         if len(sub) <= 800:
@@ -941,6 +1017,12 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
 
+    def end_headers(self):
+        # 画面のファイル（app.js など）は毎回更新を確かめさせる（古い app.js と新しい index.html が混ざると動かない）
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def send_bytes(self, body, ctype, cache=True):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -1023,7 +1105,8 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/api/path":
             ex = {int(q["from"]), int(q["to"])} if "from" in q and "to" in q else set()
             res = path_panos(float(q["lat0"]), float(q["lon0"]), float(q["lat1"]), float(q["lon1"]),
-                             float(q["t"]) if "t" in q else None, ex)
+                             float(q["t"]) if "t" in q else None, ex,
+                             dest_t=float(q["t1"]) if "t1" in q else None)
             if res:
                 prefetch_travel(res, q.get("all") == "1", q.get("wt") == "1", float(q["yaw"]) if "yaw" in q else None)
             return self.send_json(res)
