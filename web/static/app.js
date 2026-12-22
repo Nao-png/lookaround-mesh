@@ -435,7 +435,8 @@ async function getJSON(url, signal) {
 
 // 引き伸ばされた三角形（奥行きの段差に張ったゴムの膜）はサーバーで除いたメッシュを使う。
 // 水密メッシュ（?wt=1）は、膜のスコアが低くても他に描く物がないと膜が勝ち、放射状の筋（ワープトンネル）になる
-const meshQuery = () => debug.all ? '?all=1' : (debug.stretchHide ? '' : '?wt=1');
+// o=2: 面の画像の並びを直す前の応答が、ブラウザに 1 日残っていても使わない
+const meshQuery = () => (debug.all ? '?all=1&' : (debug.stretchHide ? '?' : '?wt=1&')) + 'o=2';
 
 const textDecoder = new TextDecoder();
 
@@ -484,7 +485,7 @@ function loadPano(p, opts = {}) {
       const t1 = p.date ? `&t1=${Date.parse(p.date) / 1000}` : '';
       const mq = meshQuery();
       // yaw を付けると、サーバーがその向きの面のズーム 3 を Apple へ先に頼んでおく（行き先用）
-      const url = `/api/travel/${p.id}/${p.build_id}${mq}${mq ? '&' : '?'}full=1` + (opts.yaw != null ? `&yaw=${opts.yaw.toFixed(1)}` : '');
+      const url = `/api/travel/${p.id}/${p.build_id}${mq}&full=1` + (opts.yaw != null ? `&yaw=${opts.yaw.toFixed(1)}` : '');
       const r = await fetch(url, { signal });
       if (r.ok) return parseTravelBundle(await r.arrayBuffer(), signal, opts.onMeta);
       if (r.status !== 404) throw new Error(r.statusText);
@@ -494,7 +495,7 @@ function loadPano(p, opts = {}) {
       .then(r => r.ok ? r.arrayBuffer() : Promise.reject());
     meshP.catch(() => {});
     const early = opts.load ? null : [0, 1, 2, 3, 4, 5].map(i =>
-      loadTexture(`/api/face/${p.id}/${p.build_id}/${i}/${Z_PREFETCH}.jpg`, signal).catch(() => null));
+      loadTexture(`/api/face/${p.id}/${p.build_id}/${i}/${Z_PREFETCH}.jpg?o=2`, signal).catch(() => null));
     const g = await getJSON(`/api/pano/${p.id}/${p.build_id}`, signal);
     const pano = new Pano(g);
     opts.onMeta?.(pano);
@@ -547,10 +548,10 @@ function loadFaces(pano, faces, z, force = false, signal) {
     pano.onFace?.(n);
   };
   if (faces.length <= 1) {
-    return Promise.all(faces.map(i => loadTexture(`/api/face/${p.id}/${p.build_id}/${i}/${z}.jpg`, signal)
+    return Promise.all(faces.map(i => loadTexture(`/api/face/${p.id}/${p.build_id}/${i}/${z}.jpg?o=2`, signal)
       .then(t => put(t)(i)).catch(() => {}))).then(() => n);
   }
-  return fetch(`/api/faces/${p.id}/${p.build_id}?z=${z}&f=${faces.join(',')}`, { signal })
+  return fetch(`/api/faces/${p.id}/${p.build_id}?z=${z}&f=${faces.join(',')}&o=2`, { signal })
     .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.statusText)))
     .then(buf => {
       const dv = new DataView(buf);

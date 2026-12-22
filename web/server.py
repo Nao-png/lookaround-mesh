@@ -374,6 +374,31 @@ def mt7(pid, bid, need_images=False):
         return data
 
 
+_z7_names = {}
+
+
+def face_path(pid, bid, face, zoom):
+    """面の画像の保存先。
+
+    低解像度画像の並びがふつうと違うファイルは、以前は面を取り違えて _z7.jpg に保存していたので、名前を分ける。
+    """
+    name = f"z{zoom}"
+    if zoom == 7:
+        key = (int(pid), int(bid))
+        name = _z7_names.get(key)
+        if name is None:
+            name = "z7"
+            mt_path = os.path.join(CACHE, f"{pid}_{bid}_mt7.bin")
+            if os.path.exists(mt_path):
+                try:
+                    order = lm.face_image_order(open(mt_path, "rb").read())
+                    name = "z7" if order == sorted(order) else "z7b"
+                    _z7_names[key] = name
+                except ValueError:
+                    pass
+    return os.path.join(CACHE, f"{pid}_{bid}_f{face}_{name}.jpg")
+
+
 def enu_basis(p):
     up = p / np.linalg.norm(p)
     east = np.cross([0.0, 0.0, 1.0], up)
@@ -572,7 +597,7 @@ def travel_bundle(pid, bid, yaw=None, keep_stretched=False, watertight=False, fu
     meta_bytes = json.dumps(g, separators=(",", ":")).encode()
 
     face_ids = list(range(len(g["faces"])))
-    face_paths = [os.path.join(CACHE, f"{pid}_{bid}_f{fi}_z7.jpg") for fi in face_ids]
+    face_paths = [face_path(pid, bid, fi, 7) for fi in face_ids]
     if not all(os.path.exists(fp) for fp in face_paths):
         try:
             imgs = lm.face_images(mt7(pid, bid, need_images=True))
@@ -980,7 +1005,7 @@ def coverage_lines(x, y):
 
 def face_jpeg(pid, bid, face, zoom):
     face_i, zoom_i = int(face), int(zoom)
-    path = os.path.join(CACHE, f"{pid}_{bid}_f{face_i}_z{zoom_i}.jpg")
+    path = face_path(pid, bid, face_i, zoom_i)
     with keyed_lock(path):
         if not os.path.exists(path):
             from PIL import Image

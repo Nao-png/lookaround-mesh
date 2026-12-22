@@ -59,9 +59,24 @@ def meshes(b):
     return out
 
 
+def face_image_order(b):
+    """低解像度画像が入っている順の面番号。ふつうは 0〜5 の順だが、面 0 などが最後に回ったファイルもある。
+
+    種類 0 の対応表の、9 バイト目から 6 バイトずつの項目（種類 5 を除く記録と同じ順）の先頭が面番号。
+    """
+    recs = mcp4_records(b)
+    table, = [b[off:off + size] for t, off, size in recs if t == INDEX_TABLE]
+    kinds = [t for t, _, _ in recs if t not in (PANO_INFO, INDEX_TABLE)]
+    return [table[9 + 6 * i] for i, t in enumerate(kinds) if t == FACE_IMAGE]
+
+
 def face_images(b):
-    """各面の低解像度画像（HEIC のバイト列）。記録の先頭 1 バイトは HEIC の前置き。"""
-    return [b[off + 1:off + size] for t, off, size in mcp4_records(b) if t == FACE_IMAGE]
+    """各面の低解像度画像（HEIC のバイト列）を面番号の順に。記録の先頭 1 バイトは HEIC の前置き。"""
+    imgs = [b[off + 1:off + size] for t, off, size in mcp4_records(b) if t == FACE_IMAGE]
+    order = face_image_order(b) if imgs else []
+    if sorted(order) != list(range(len(imgs))):
+        raise ValueError(f"unexpected face numbers for the images: {order}")
+    return [imgs[order.index(f)] for f in range(len(imgs))]
 
 
 def chnks(m):
