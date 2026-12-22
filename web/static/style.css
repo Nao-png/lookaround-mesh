@@ -1,77 +1,101 @@
-html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #e6eaee;
-             font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif; }
-#pano { position: fixed; inset: 0; cursor: grab; touch-action: none; }
-#pano.dragging { cursor: grabbing; }
-#pano canvas { display: block; }
+/* 寸法・色・動きは、Apple のマップ（ブラウザ版の Look Around）を実際に開いて測った値に合わせてある */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #fff;
+             font: 13px/1.45 "SF Pro", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; }
+button { font: inherit; color: inherit; border: 0; padding: 0; cursor: pointer; }
 
-.panel { background: rgba(18, 22, 27, .82); backdrop-filter: blur(6px); border-radius: 10px;
-         box-shadow: 0 2px 12px rgba(0,0,0,.35); }
-
-#hud { position: fixed; left: 12px; top: 12px; padding: 10px 12px; max-width: 380px; z-index: 10;
-       background: rgba(18, 22, 27, .76); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-       border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px;
-       box-shadow: 0 4px 20px rgba(0, 0, 0, .35); transition: opacity .2s, transform .2s; }
-#hud.hidden { opacity: 0; pointer-events: none; transform: translateY(-6px); }
-#title { font-size: 15px; font-weight: 600; color: #fff; }
-#sub { opacity: .75; font-variant-numeric: tabular-nums; }
-#controls { display: flex; gap: 12px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
-#controls label.toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
-#controls select { background: rgba(34, 40, 48, .85); color: #e6eaee; border: 1px solid rgba(255, 255, 255, .14); border-radius: 6px;
-                   padding: 2px 4px; font: inherit; margin-left: 4px; }
-#status { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: 12;
-          padding: 6px 14px; border-radius: 999px; font-size: 12px; color: #d8ecff;
-          background: rgba(24, 28, 34, .8); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-          border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
-          pointer-events: none; white-space: nowrap; }
-#status:empty { display: none; }
-#status.error { color: #ff9f9f; }
-
-#top-actions { position: fixed; right: 16px; top: 16px; z-index: 10; display: flex; gap: 8px; }
-body.no-pano #top-actions, body.no-pano #compass { display: none; }
-#top-actions button { width: 38px; height: 38px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .12);
-                      background: rgba(24, 28, 34, .76); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-                      color: #fff; font-size: 17px; line-height: 1; cursor: pointer;
-                      box-shadow: 0 4px 16px rgba(0, 0, 0, .3); transition: background .15s; }
-#top-actions button:hover { background: rgba(42, 48, 58, .88); }
-
-#compass { position: fixed; right: 16px; top: 64px; width: 44px; height: 44px; border-radius: 50%;
-           background: rgba(24, 28, 34, .76); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-           border: 1px solid rgba(255, 255, 255, .12); box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
-           z-index: 10; cursor: pointer; transition: opacity .25s; display: flex; align-items: center; justify-content: center; }
-#compass:hover { background: rgba(42, 48, 58, .88); }
-#compass.north { opacity: 0; pointer-events: none; }
-#compass.north:hover { opacity: 0; }
-#compass-ring { position: absolute; inset: 0; pointer-events: none; }
-#compass-label { position: relative; font-size: 12px; font-weight: 700; color: #fff; pointer-events: none; letter-spacing: -0.04em; }
-
-#map-wrap { position: fixed; left: 14px; bottom: 16px; width: 220px; height: 146px; z-index: 10;
-            border-radius: 14px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .14);
-            box-shadow: 0 4px 20px rgba(0,0,0,.45); transition: width .25s, height .25s; }
-body.no-pano #map-wrap, #map-wrap.big { width: calc(100vw - 24px); height: calc(100vh - 140px); bottom: 34px; }
-#map { width: 100%; height: 100%; background: #1a1f24; }
-#map-toggle { position: absolute; right: 8px; top: 8px; z-index: 1000; width: 30px; height: 30px;
-              border: 0; border-radius: 6px; background: #fff; color: #222; font-size: 16px; cursor: pointer; }
-body.no-pano #map-toggle { display: none; }
-
-#help { position: fixed; right: 12px; bottom: 30px; padding: 6px 10px; border-radius: 8px; z-index: 10;
-        background: rgba(18, 22, 27, .7); opacity: .8; font-size: 12px; }
-body.no-pano #help, #hud.hidden ~ #help { display: none; }
-#credit { position: fixed; right: 12px; bottom: 8px; font-size: 11px; opacity: .55; z-index: 10;
-          text-shadow: 0 1px 2px rgba(0,0,0,.7); }
-
-.click-reticle { position: fixed; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
-                 border: 2.5px solid rgba(255,255,255,.92); box-shadow: 0 0 8px rgba(0,0,0,.35);
-                 pointer-events: none; z-index: 9; animation: click-reticle .55s ease-out forwards; }
-.click-reticle::after { content: ""; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px;
-                        margin: -11px 0 0 -11px; border-radius: 50%;
-                        border: 2px solid rgba(255,255,255,.95); background: rgba(255,255,255,.35); }
-@keyframes click-reticle {
-  0% { opacity: 0; transform: scale(.75); }
-  20% { opacity: 1; transform: scale(.96); }
-  100% { opacity: 0; transform: scale(1.25); }
+/* ---- 地図（いつも全面。全画面のビューアの後ろに隠れる） ---- */
+#map { position: fixed; inset: 0; background: #e9e7e2; z-index: 0; }
+.leaflet-control-zoom.leaflet-bar { border: 0; border-radius: 10px; overflow: hidden; margin: 0 20px 20px 0;
+                                    box-shadow: 0 -2px 20px rgba(0,0,0,.1), 0 0 12px rgba(0,0,0,.1); }
+.leaflet-control-zoom.leaflet-bar a { width: 36px; height: 36px; line-height: 36px; border: 0; font-size: 18px; font-weight: 300;
+                                      background: rgba(255,255,255,.85); color: #444; }
+.cov-hint { background: rgba(255,255,255,.88); color: #333; padding: 8px 14px; border-radius: 12px; font-size: 13px;
+            box-shadow: 0 -2px 20px rgba(0,0,0,.1), 0 0 12px rgba(0,0,0,.1); }
+.leaflet-left .cov-hint { margin: 20px 0 0 20px; }
+@media (prefers-color-scheme: dark) {
+  #map { background: #1d2430; }
+  .osm { filter: invert(1) hue-rotate(180deg) saturate(.55) brightness(1.15) contrast(.82); }
+  .leaflet-control-zoom.leaflet-bar a, .cov-hint { background: rgba(0,0,0,.6); color: #eee; }
+  .leaflet-container .leaflet-control-attribution { background: rgba(0,0,0,.45); color: #bbb; }
+  .leaflet-container .leaflet-control-attribution a { color: #cfd8e6; }
 }
 
-.bump-flash { position: fixed; inset: 0; pointer-events: none; z-index: 9;
+/* ---- ビューアの枠: 全画面 ⇔ 小窓（左下 453×302） ---- */
+#viewer { position: fixed; left: 0; bottom: 0; width: 100vw; height: 100vh; z-index: 10; overflow: hidden; background: #101214;
+          transition: width .25s ease-in-out, height .25s ease-in-out, left .25s ease-in-out, bottom .25s ease-in-out,
+                      border-radius .25s ease-in-out, opacity .25s ease-in-out, visibility .25s ease-in-out; }
+body.mini #viewer { left: 20px; bottom: 20px; width: min(453px, calc(100vw - 40px)); height: 302px; border-radius: 16px;
+                    box-shadow: 0 -2px 20px rgba(0,0,0,.1), 0 0 12px rgba(0,0,0,.1); }
+body.no-pano #viewer { opacity: 0; visibility: hidden; }
+#pano { position: absolute; inset: 0; cursor: default; touch-action: none; }
+#pano canvas { display: block; }
+
+/* ---- 右上のボタン ---- */
+#top-actions { position: absolute; right: 16px; top: 16px; display: flex; gap: 10px; }
+.ctl { width: 48px; height: 48px; border-radius: 16px; display: flex; align-items: center; justify-content: center;
+       background: rgba(0,0,0,.65); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+       box-shadow: 0 0 0 .5px rgba(255,255,255,.05); color: #f2f1ed; }
+#btn-done { width: 64px; font-size: 16px; color: #fff; }
+body.mini #btn-collapse, body.mini #btn-more, body:not(.mini) #btn-expand { display: none; }
+
+#compass { position: absolute; right: 16px; top: 72px; width: 36px; height: 36px; border-radius: 50%;
+           background: rgba(0,0,0,.6); -webkit-backdrop-filter: blur(15px); backdrop-filter: blur(15px);
+           box-shadow: 0 -2px 20px rgba(0,0,0,.1), 0 0 12px rgba(0,0,0,.1);
+           display: flex; align-items: center; justify-content: center; }
+#compass-ring { position: absolute; inset: 0; }
+#compass-label { position: relative; font-size: 15px; font-weight: 475; opacity: .56; }
+body.mini #compass { display: none; }
+
+/* ---- … のメニュー ---- */
+#menu { position: absolute; right: 82px; top: 74px; width: 250px; border-radius: 12px; overflow: hidden; background: #363636; z-index: 2; }
+#menu[hidden], #menu .row[hidden] { display: none; }
+#menu .row { display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; width: 100%; min-height: 45px;
+             padding: 10px 12px 10px 16px; font-size: 16px; text-align: left; background: none; color: #fff; }
+#menu .row + .row { border-top: 1px solid #5a5c64; }
+#menu button.row:hover { background: #444; }
+#menu .info { flex-direction: column; align-items: flex-start; justify-content: center; }
+#menu .info b { font-size: 14px; font-weight: 500; }
+#menu .info span { font-size: 12px; opacity: .6; font-variant-numeric: tabular-nums; }
+#menu select { font: inherit; font-size: 15px; color: #fff; background: #4a4a4a; border: 0; border-radius: 7px; padding: 3px 6px; }
+
+/* ---- 権利の表示（右下）と小窓の印 ---- */
+#credit { position: absolute; right: 20px; bottom: 20px; font-size: 11px; font-weight: 600; line-height: 13px; color: #fff;
+          text-shadow: 0 0 3px rgba(0,0,0,.45); pointer-events: none; }
+#mini-mark { position: absolute; left: 16px; bottom: 15px; color: #fff; opacity: 0; transition: opacity .5s ease-in-out;
+             filter: drop-shadow(0 0 2px rgba(0,0,0,.5)); pointer-events: none; }
+body.mini #mini-mark { opacity: 1; }
+body.mini #credit { right: 14px; bottom: 14px; }
+
+#status { position: fixed; left: 50%; top: 20px; transform: translateX(-50%); z-index: 20; padding: 8px 16px; border-radius: 16px;
+          font-size: 14px; background: rgba(0,0,0,.65); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+          box-shadow: 0 0 0 .5px rgba(255,255,255,.05); pointer-events: none; white-space: nowrap; }
+#status:empty { display: none; }
+#status.error { color: #ffb0ab; }
+
+/* ---- 地図の上の今の位置 ---- */
+.pano-marker { pointer-events: none; }
+.puck { position: relative; width: 296px; height: 296px; }
+.puck-dot { position: absolute; left: 50%; top: 50%; width: 42px; height: 42px; margin: -21px 0 0 -21px; border-radius: 50%;
+            background: #fff; color: #007cff; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 8px rgba(0,0,0,.35); }
+
+/* ---- クリックの二重の輪（0.6 秒で広がって消える） ---- */
+.click-reticle { position: fixed; pointer-events: none; z-index: 15; width: 0; height: 0; }
+.click-reticle::before, .click-reticle::after { content: ""; position: absolute; box-sizing: border-box; border-radius: 50%;
+            border: 0 solid #fff; transform: translate(-50%, -50%); }
+.click-reticle::before { animation: ring-out .6s linear forwards; }
+.click-reticle::after { animation: ring-in .6s linear forwards; }
+@keyframes ring-out {
+  0% { width: 14px; height: 14px; border-width: 4px; opacity: 1; }
+  50% { width: 47px; height: 47px; border-width: 3px; opacity: .85; }
+  100% { width: 72px; height: 72px; border-width: 2px; opacity: .4; }
+}
+@keyframes ring-in {
+  0%, 16% { width: 10px; height: 10px; border-width: 0; }
+  20% { width: 16px; height: 16px; border-width: 1.6px; }
+  60%, 100% { width: 27px; height: 27px; border-width: 1.6px; }
+}
+
+.bump-flash { position: absolute; inset: 0; pointer-events: none; z-index: 9;
               background: radial-gradient(circle, rgba(255,255,255,0) 40%, rgba(255,255,255,.35) 100%);
               animation: bump-flash .6s ease-out forwards; }
 @keyframes bump-flash {
@@ -80,11 +104,5 @@ body.no-pano #help, #hud.hidden ~ #help { display: none; }
   100% { opacity: 0; transform: scale(1.12); }
 }
 
-.cov-hint { background: rgba(255,255,255,.9); color: #223; padding: 3px 8px; border-radius: 6px;
-            font-size: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
-.pano-marker { width: 64px; height: 64px; pointer-events: none; }
-.fov-wrap { position: relative; width: 64px; height: 64px; transform-origin: 32px 32px; }
-.fov-cone { position: absolute; inset: 0; display: block; }
-.fov-dot { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px;
-           border-radius: 50%; background: #2f8cff; border: 2px solid #fff;
-           box-shadow: 0 1px 4px rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+/* 地図の案内は、ビューアを開いていないときだけ */
+body:not(.no-pano) .cov-hint { display: none; }
